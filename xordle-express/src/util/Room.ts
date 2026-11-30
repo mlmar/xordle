@@ -1,10 +1,16 @@
 import Player from './Player';
-import type { RoomData, PlayerData } from '@xordle/common';
+import type { RoomData } from '@xordle/common';
 
 const generateName = (users: Set<string>, name?: string): string =>
     name || 'PLAYER ' + users.size;
 
 export type { RoomData };
+
+export enum RoundStatus {
+    Lobby = 0,
+    Active = 1,
+    Finished = 2,
+}
 
 class Room {
     id: string;
@@ -14,8 +20,7 @@ class Room {
     inactivePlayers: Map<string, Player>;
     interval: ReturnType<typeof setInterval> | null;
     paused: boolean;
-    protected inProgress: boolean;
-    status: number;
+    protected status: RoundStatus;
     message: string;
     protected _onClearTimeout: ((id: string) => boolean) | null;
 
@@ -35,8 +40,7 @@ class Room {
         this.inactivePlayers = new Map<string, Player>();
         this.interval = null;
         this.paused = false;
-        this.inProgress = false;
-        this.status = 0;
+        this.status = RoundStatus.Lobby;
         this.message = '';
         this._onClearTimeout = onClearTimeout;
     }
@@ -68,15 +72,15 @@ class Room {
     }
 
     addUser(user: string, name?: string): void {
+        if (this.players.has(user)) return;
+
         this.users.add(user);
         this.players.set(
             user,
             this.inactivePlayers.get(user) || new Player(user, generateName(this.users, name)),
         );
         this.inactivePlayers.delete(user);
-        if (this.inProgress) {
-            this.players.get(user)!.start();
-        }
+
         if (this._onClearTimeout?.(this.id)) {
             this.host = user;
             this.unpauseInterval();
@@ -84,8 +88,11 @@ class Room {
     }
 
     removeUser(user: string): Set<string> {
+        const player = this.players.get(user);
+        if (!player) return this.users;
+
         this.users.delete(user);
-        this.inactivePlayers.set(user, this.players.get(user)!);
+        this.inactivePlayers.set(user, player);
         this.players.delete(user);
 
         if (this.host === user && this.users.size > 0) {

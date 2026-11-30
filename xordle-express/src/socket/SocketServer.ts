@@ -2,6 +2,8 @@ import { v4 } from 'uuid';
 import ws from 'ws';
 import { Server } from 'http';
 import * as roomUtil from '../util/RoomUtil';
+import { RoundStatus } from '../util/Room';
+import type XordleRoom from '../util/XordleRoom';
 import type { Settings } from '@xordle/common';
 
 interface AppSocket extends ws.WebSocket {
@@ -36,6 +38,27 @@ const to = (socket: AppSocket | undefined, action: string, payload: unknown): vo
     if (!socket) return;
     const message = JSON.stringify({ action, payload });
     socket.send(message);
+};
+
+const sendRoomUpdate = (room: XordleRoom, ids = room.getActiveUsers()): void => {
+    const roomData = room.getData();
+    ids.forEach((id) => {
+        to(CLIENTS.get(id), 'SERVER_UPDATE', {
+            player: room.getPlayerData(id),
+            room: roomData,
+        });
+    });
+};
+
+const publishRoomUpdate = (room: XordleRoom): void => {
+    const ids = room.getActiveUsers();
+    const roomData = room.getData();
+    broadcast(ids, 'UPDATE', roomData);
+
+    // Existing clients use UPDATE for room changes. Round transitions also need player state.
+    if (roomData.status !== RoundStatus.Active) {
+        sendRoomUpdate(room, ids);
+    }
 };
 
 const handleConnection = (socket: AppSocket): void => {
@@ -76,20 +99,24 @@ const handleJoin = (socket: AppSocket, payload: { room: string }): boolean => {
     console.log('STATUS: Client', `[${socket.id}]`, 'joined room', `[${payload.room}]`);
     to(socket, 'SETTINGS_UPDATE', roomObj.getSettings());
     broadcast([...roomObj.getActiveUsers()], 'JOIN', roomObj.getData());
+    sendRoomUpdate(roomObj, [socket.id]);
     return true;
 };
 
 const handleLeave = (socket: AppSocket): void => {
     const { room, id } = socket;
     const roomObj = roomUtil.get(room);
-    if (!roomObj) return;
+    if (!roomObj?.users.has(id)) return;
+
     const users = roomObj.removeUser(id);
+    socket.room = '';
+
     if (users.size === 0) {
         roomObj.pauseInterval();
         roomUtil.remove(room);
         console.log('PROCESS: Starting room timeout for', `[${room}]`);
     } else {
-        broadcast([...roomObj.getActiveUsers()], 'UPDATE', roomObj.getData());
+        publishRoomUpdate(roomObj);
     }
 };
 
@@ -139,37 +166,23 @@ listen('VERIFY', (socket, payload) => {
 listen('START', (socket) => {
     const { room } = socket;
     const roomObj = roomUtil.get(room);
-    if (!roomObj || socket.id !== roomObj?.host) return;
-    roomObj.start();
+    if (!roomObj || socket.id !== roomObj.host || !roomObj.start()) return;
 
-    if (roomObj.getActiveUsers().length) {
-        roomObj.startInterval(() => {
-            roomObj.decrementCountdown();
-            roomObj.getActiveUsers().forEach((id) => {
-                to(CLIENTS.get(id), 'SERVER_UPDATE', {
-                    player: roomObj.getPlayerData(id),
-                    room: roomObj.getData(),
-                });
-            });
-        }, 1000);
-    }
+    roomObj.startInterval(() => {
+        roomObj.decrementCountdown();
+        sendRoomUpdate(roomObj);
+    }, 1000);
 
-    broadcast([...roomObj.getActiveUsers()], 'SETTINGS_UPDATE', roomObj.getSettings());
-    roomObj.getActiveUsers().forEach((id) => {
-        to(CLIENTS.get(id), 'SERVER_UPDATE', {
-            player: roomObj.getPlayerData(id),
-            room: roomObj.getData(),
-        });
-    });
+    broadcast(roomObj.getActiveUsers(), 'SETTINGS_UPDATE', roomObj.getSettings());
+    sendRoomUpdate(roomObj);
 });
 
 listen('END', (socket) => {
     const { room } = socket;
     const roomObj = roomUtil.get(room);
-    if (!roomObj || socket.id !== roomObj?.host) return;
-    roomObj.end();
-    roomObj.stopInterval();
-    broadcast([...roomObj.getActiveUsers()], 'UPDATE', roomObj.getData());
+    if (!roomObj || socket.id !== roomObj.host || !roomObj.end()) return;
+
+    publishRoomUpdate(roomObj);
 });
 
 listen('SETTINGS_UPDATE', (socket, payload: { settings?: Partial<Settings> }) => {
@@ -188,9 +201,16 @@ listen('ENTER_WORD', (socket, payload) => {
     const { room } = socket;
     const roomObj = roomUtil.get(room);
     if (!roomObj) return;
+
     const correct = roomObj.enterWord(socket.id, payload.current);
-    broadcast([...roomObj.getActiveUsers()], 'UPDATE', roomObj.getData());
-    to(socket, 'PLAYER_UPDATE', { ...roomObj.getPlayerData(socket.id), correct });
+    const player = roomObj.getPlayerData(socket.id);
+    if (!player) return;
+
+    if (correct !== undefined) {
+        publishRoomUpdate(roomObj);
+    }
+
+    to(socket, 'PLAYER_UPDATE', { ...player, correct: correct ?? false });
 });
 
 const init = (server: Server): void => {

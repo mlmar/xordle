@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import './Game.css';
 import { useSocketClient } from '@/hooks/useSocketClient.ts';
 import { useSocketClientEvent } from '@/hooks/useSocketClientEvent.ts';
@@ -36,9 +36,15 @@ const Game = (props: GameProps) => {
     useSocketClientEvent('SERVER_UPDATE', (serverData: ServerUpdate) => {
         setGameData(serverData.room);
         setPlayerData(serverData.player);
+        if (serverData.room.status === 0) setCurrent([]);
     });
 
     useSocketClientEvent('SETTINGS_UPDATE', setSettings);
+
+    // The server sends the initial state as soon as it receives JOIN.
+    useEffect(() => {
+        client.emit('JOIN', { room });
+    }, [client, room]);
 
     const handleShowSettingsClick = () => {
         setShowSettings((prev) => !prev);

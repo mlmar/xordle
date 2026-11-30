@@ -14,7 +14,6 @@ const App = () => {
 
     useSocketClientEvent('CREATE', (room: string) => {
         client.setRoom(room);
-        client.emit('JOIN', { room });
         dispatch({ type: 'viewJoin', payload: room });
         sending.current = false;
     });
@@ -25,7 +24,6 @@ const App = () => {
             dispatch({ type: 'viewMain' });
         } else {
             client.setRoom(room);
-            client.emit('JOIN', { room });
             dispatch({ type: 'viewJoin', payload: room });
         }
     });
