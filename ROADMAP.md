@@ -28,7 +28,7 @@ To pick up work, jump to the relevant item and open its plan or PR when linked. 
 
 Give the server one place to decide when a round starts, accepts guesses, and finishes. Track room membership separately from eligibility to guess. Cover joining after a reset, an untimed round where everyone runs out of guesses, and Chain drawing the same answer twice. [Current round rules](xordle-express/src/util/XordleRoom.ts)
 
-See the [implementation plan](docs/plans/round-lifecycle.md).
+See the [implementation plan](docs/plans/round-lifecycle.md) and [PR #2](https://github.com/mlmar/xordle/pull/2).
 
 **Done**
 
