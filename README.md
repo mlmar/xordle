@@ -1,5 +1,7 @@
 # xordle
 
+See the [roadmap](ROADMAP.md) for planned changes, their order, and links to implementation plans and pull requests.
+
 <img width="2862" height="1382" alt="image" src="https://github.com/user-attachments/assets/cbe8b17f-9395-410d-951c-448517ecccf2" />
 <img width="2862" height="1382" alt="image" src="https://github.com/user-attachments/assets/a675d563-07ba-43c8-ac7b-bbe48c37fd27" />
 
