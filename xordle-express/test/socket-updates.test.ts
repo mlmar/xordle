@@ -307,9 +307,9 @@ test('room entry failure returns a typed reply without attaching the socket', (t
     assert.equal(snapshot.room.playerCount, 1);
 });
 
-test('timer ticks and a departure that finishes the round both deliver current snapshots', (t) => {
+test('timer ticks deliver current snapshots and standings wait for the reveal', (t) => {
     t.mock.timers.enable({ apis: ['setInterval'] });
-    const { host, guest, room } = joinRoom(t);
+    const { host, guest, room, hostId } = joinRoom(t);
     host.receive('SETTINGS_UPDATE', { settings: { [Setting.STOP_AT_FIRST_WINNER]: false } });
     readSnapshot(host);
     readSnapshot(guest);
@@ -324,8 +324,21 @@ test('timer ticks and a departure that finishes the round both deliver current s
     assert.equal(readSnapshot(guest).room.timeRemaining, started.room.timeRemaining - 1);
 
     guest.receive('ENTER_WORD', { current: 'ABACK'.split('') });
-    guest.drain();
-    assert.equal(readSnapshot(host).room.status, RoundStatus.Active);
+
+    const [guestUpdate, guessResult] = guest.drain();
+    assert.equal(guestUpdate.action, SocketAction.ROOM_SNAPSHOT);
+    assert.deepEqual(guessResult, {
+        action: SocketAction.GUESS_RESULT,
+        payload: { kind: 'accepted', correct: true },
+    });
+
+    // A solve can update the live rank message while the other player is still guessing.
+    for (const { room: active } of [readSnapshot(host), guestUpdate.payload.snapshot]) {
+        assert.equal(active.status, RoundStatus.Active);
+        assert.equal(active.word, null);
+        assert.deepEqual(active.winOrder, []);
+        assert.equal(active.message, '#1 - GUEST');
+    }
 
     host.receive('LEAVE');
 
@@ -333,6 +346,15 @@ test('timer ticks and a departure that finishes the round both deliver current s
     assert.equal(finished.room.status, RoundStatus.Finished);
     assert.equal(finished.room.isHost, true);
     assert.equal(finished.room.word, 'ABACK');
+    assert.deepEqual(finished.room.winOrder, [{ name: 'GUEST', attempts: 1 }]);
     assert.equal(finished.player.inProgress, false);
+    assert.ok(!JSON.stringify(finished).includes(hostId));
     assert.deepEqual(host.drain(), []);
+
+    guest.receive('END');
+
+    const reset = readSnapshot(guest);
+    assert.equal(reset.room.status, RoundStatus.Lobby);
+    assert.equal(reset.room.word, null);
+    assert.deepEqual(reset.room.winOrder, []);
 });

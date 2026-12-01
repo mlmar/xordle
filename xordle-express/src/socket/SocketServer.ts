@@ -2,6 +2,7 @@ import { v4, validate as validateUUID } from 'uuid';
 import ws from 'ws';
 import type { Server } from 'http';
 import {
+    RoundStatus,
     Setting,
     SocketAction,
     type ClientCommand,
@@ -103,10 +104,11 @@ const sendToSocket = (socket: AppSocket | undefined, event: ServerEvent): void =
     }
 };
 
-// Keep connection IDs private because they also identify seats eligible for reconnect.
+// Project each player's board and keep standings private until the round finishes.
 const sendPlayerSnapshots = (room: XordleRoom, { ids = room.getActiveUsers(), entry }: SnapshotOptions = {}): void => {
     const { id: roomId, host, playerCount, status, message, word, winOrder, timeRemaining } = room.getData();
-    const standings = winOrder.map(({ name, attempts }) => ({ name, attempts }));
+    // Omit connection IDs because they also identify seats eligible for reconnect.
+    const standings = status === RoundStatus.Finished ? winOrder.map(({ name, attempts }) => ({ name, attempts })) : [];
     const settings = room.getSettings();
 
     for (const id of ids) {

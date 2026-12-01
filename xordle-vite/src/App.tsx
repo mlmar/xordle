@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useReducer, useRef } from 'react';
 import './App.css';
 import CONSTANTS from './util/Constants';
 import Menu from './modules/Menu';
@@ -17,11 +17,13 @@ type EntryCommand = Extract<ClientCommand, { action: RoomEntryCommand }>;
 
 interface PendingEntry {
     command: EntryCommand;
-    canceled: boolean;
     retries: number;
+    deadlineTimer: number;
     retryTimer?: number;
 }
 
+const CONNECTION_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const ENTRY_TIMEOUT_MS = 5000;
 const RECONNECT_RETRY_MS = 100;
 const MAX_RECONNECT_RETRIES = 5;
 
@@ -31,23 +33,55 @@ const App = () => {
 
     const pendingEntry = useRef<PendingEntry | null>(null);
     const connectionId = useRef<string | null>(null);
+    const skipReconnect = useRef(false);
 
-    useEffect(() => () => window.clearTimeout(pendingEntry.current?.retryTimer), []);
+    const clearPendingEntry = useCallback(() => {
+        window.clearTimeout(pendingEntry.current?.deadlineTimer);
+        window.clearTimeout(pendingEntry.current?.retryTimer);
+        pendingEntry.current = null;
+    }, []);
+
+    useEffect(() => clearPendingEntry, [clearPendingEntry]);
 
     const rememberConnection = () => {
         if (connectionId.current) localStorage.setItem('xordle_id', connectionId.current);
     };
 
     const finishEntry = () => {
-        window.clearTimeout(pendingEntry.current?.retryTimer);
-        pendingEntry.current = null;
+        clearPendingEntry();
         rememberConnection();
     };
 
-    const requestEntry = (command: EntryCommand): boolean => {
-        if (pendingEntry.current || !client.emit(command)) return false;
+    // Replace the socket so an old reply cannot resolve a later entry with the same action.
+    const abandonEntry = () => {
+        const entry = pendingEntry.current;
+        if (!entry) return;
 
-        pendingEntry.current = { command, canceled: false, retries: 0 };
+        clearPendingEntry();
+
+        // Only clear an ID from this attempt. Another tab may already have saved its own.
+        const savedID = localStorage.getItem('xordle_id');
+        const previousID = entry.command.action === SocketAction.RECONNECT ? entry.command.payload.previousID : null;
+        if (savedID && (savedID === connectionId.current || savedID === previousID)) {
+            localStorage.removeItem('xordle_id');
+        }
+
+        // LEAVE follows the entry on the wire if the server already attached this socket.
+        client.emit({ action: SocketAction.LEAVE });
+        connectionId.current = null;
+        skipReconnect.current = true;
+        client.init();
+        dispatch({ type: 'viewMain' });
+    };
+
+    const requestEntry = (command: EntryCommand): boolean => {
+        if (!connectionId.current || pendingEntry.current || !client.emit(command)) return false;
+
+        pendingEntry.current = {
+            command,
+            retries: 0,
+            deadlineTimer: window.setTimeout(abandonEntry, ENTRY_TIMEOUT_MS),
+        };
         return true;
     };
 
@@ -55,16 +89,20 @@ const App = () => {
     useSocketClientEvent(SocketAction.SET_ID, (id) => {
         const previousID = localStorage.getItem('xordle_id');
         const previousName = localStorage.getItem('xordle_name');
+        const isReplacement = skipReconnect.current;
         connectionId.current = id;
+        skipReconnect.current = false;
 
         if (previousName !== null) client.setName(previousName);
 
         // A second refresh can still use the previous ID while the first reconnect is pending.
-        if (previousID && requestEntry({ action: SocketAction.RECONNECT, payload: { previousID } })) {
+        const shouldReconnect = !isReplacement && previousID && CONNECTION_ID_PATTERN.test(previousID);
+        if (shouldReconnect && requestEntry({ action: SocketAction.RECONNECT, payload: { previousID } })) {
             return;
         }
 
-        rememberConnection();
+        // A replacement socket has no room yet. Preserve an ID another tab saved in the meantime.
+        if (!isReplacement || previousID === null) rememberConnection();
     });
 
     useSocketClientEvent(SocketAction.ROOM_SNAPSHOT, ({ snapshot, entry }) => {
@@ -78,7 +116,7 @@ const App = () => {
         if (!pending || pending.command.action !== entry) return;
 
         finishEntry();
-        if (!pending.canceled) dispatch({ type: 'viewGame', snapshot });
+        dispatch({ type: 'viewGame', snapshot });
     });
 
     useSocketClientEvent(SocketAction.ROOM_ENTRY_FAILED, ({ command, reason }) => {
@@ -86,17 +124,17 @@ const App = () => {
         if (!entry || entry.command.action !== command) return;
 
         // Give the previous connection a short window to close without taking over a live tab.
-        if (!entry.canceled && reason === 'reconnect-pending-close' && entry.retries < MAX_RECONNECT_RETRIES) {
+        if (reason === 'reconnect-pending-close' && entry.retries < MAX_RECONNECT_RETRIES) {
             entry.retries++;
             entry.retryTimer = window.setTimeout(() => {
                 entry.retryTimer = undefined;
-                if (!client.emit(entry.command)) finishEntry();
+                if (!client.emit(entry.command)) abandonEntry();
             }, RECONNECT_RETRY_MS);
             return;
         }
 
         finishEntry();
-        if (!entry.canceled) dispatch({ type: 'viewMain' });
+        dispatch({ type: 'viewMain' });
     });
 
     const handleMenuClick = (id: string) => {
@@ -121,12 +159,9 @@ const App = () => {
     };
 
     const handleBack = () => {
-        const entry = pendingEntry.current;
-        if (entry?.retryTimer !== undefined) {
-            finishEntry();
-        } else if (entry) {
-            // LEAVE follows an in-flight entry on the wire. Ignore that entry's eventual reply.
-            entry.canceled = true;
+        if (pendingEntry.current) {
+            abandonEntry();
+            return;
         }
 
         client.emit({ action: SocketAction.LEAVE });
