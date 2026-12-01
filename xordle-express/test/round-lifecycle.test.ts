@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import XordleRoom from '../src/util/XordleRoom';
 
+const INELIGIBLE = { kind: 'rejected', reason: 'ineligible' };
+const SOLVED = { kind: 'accepted', correct: true };
+
 const MISSES = ['CRANE', 'SLATE', 'TRACE', 'ADIEU', 'AUDIO', 'ROAST'];
 
 const guess = (room: XordleRoom, id: string, word: string) => room.enterWord(id, word.split(''));
@@ -16,7 +19,7 @@ test('a guest joining after reset waits for the next start', (t) => {
 
     assert.equal(room.getData().status, 0);
     assert.equal(room.getPlayerData('guest')?.inProgress, false);
-    assert.equal(guess(room, 'guest', 'ABACK'), undefined);
+    assert.deepEqual(guess(room, 'guest', 'ABACK'), INELIGIBLE);
 
     room.start();
 
@@ -36,7 +39,7 @@ test('a first-winner race with six attempts finishes when everyone misses', (t) 
     assert.equal(room.getData().status, 1);
     assert.equal(room.getData().word, null);
     assert.equal(room.getPlayerData('host')?.inProgress, false);
-    assert.equal(guess(room, 'host', 'ABACK'), undefined);
+    assert.deepEqual(guess(room, 'host', 'ABACK'), INELIGIBLE);
 
     MISSES.forEach((word) => guess(room, 'guest', word));
 
@@ -59,9 +62,9 @@ test('exhaustion retains winners in a race that continues after the first solve'
 
     const solved = guess(room, 'host', 'ABACK');
 
-    assert.equal(solved, true);
+    assert.deepEqual(solved, SOLVED);
     assert.equal(room.getData().status, 1);
-    assert.equal(guess(room, 'host', 'CRANE'), undefined);
+    assert.deepEqual(guess(room, 'host', 'CRANE'), INELIGIBLE);
 
     MISSES.forEach((word) => guess(room, 'guest', word));
 
@@ -87,7 +90,7 @@ test('the first winner ends the round and a late joiner waits for a reset', (t) 
 
     assert.equal(room.getPlayerData('guest')?.inProgress, false);
     assert.equal(room.getPlayerData('late')?.inProgress, false);
-    assert.equal(guess(room, 'guest', 'ABACK'), undefined);
+    assert.deepEqual(guess(room, 'guest', 'ABACK'), INELIGIBLE);
     assert.deepEqual(room.getData().winOrder, [{ id: 'host', name: 'HOST', attempts: 1 }]);
 
     room.end();
@@ -111,8 +114,8 @@ test('invalid and duplicate guesses leave a player eligible and use no attempts'
     const duplicate = guess(room, 'host', 'CRANE');
     const invalid = guess(room, 'host', 'A');
 
-    assert.equal(duplicate, false);
-    assert.equal(invalid, false);
+    assert.deepEqual(duplicate, { kind: 'rejected', reason: 'duplicate' });
+    assert.deepEqual(invalid, { kind: 'rejected', reason: 'unknown-word' });
     assert.equal(room.getPlayerData('host')?.attempts, 1);
     assert.equal(room.getPlayerData('host')?.inProgress, true);
 });
@@ -248,6 +251,6 @@ test('Chain excludes a repeated draw and counts the opening clue once', (t) => {
     const nextAnswer = room.word;
 
     assert.notEqual(nextAnswer, 'ABACK');
-    assert.equal(guess(room, 'host', nextAnswer), true);
+    assert.deepEqual(guess(room, 'host', nextAnswer), SOLVED);
     assert.equal(room.getData().word, nextAnswer);
 });

@@ -1,2 +1,2 @@
 export * from './types.ts';
-export { SocketAction } from './socketActions.ts';
+export * from './socketActions.ts';

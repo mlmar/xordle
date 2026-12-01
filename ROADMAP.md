@@ -34,11 +34,11 @@ See the [implementation plan](docs/plans/round-lifecycle.md) and [PR #2](https:/
 
 ### Typed WebSocket messages
 
-Define commands, guess outcomes, and a per-player snapshot in the shared workspace. Validate incoming commands at the WebSocket boundary. Use the same snapshot on join, reconnect, and updates, with the answer and other players’ boards hidden until the reveal.
+Define commands, guess outcomes, and a per-player snapshot in the shared workspace. Validate incoming commands at the WebSocket boundary. Use the same snapshot on join, reconnect, and updates. Reveal the answer when the round finishes and keep each board private until post-round comparison.
 
-See the [implementation plan](docs/plans/typed-websocket-messages.md).
+See the [implementation plan](docs/plans/typed-websocket-messages.md) and [PR #3](https://github.com/mlmar/xordle/pull/3).
 
-**Planned.** Requires [round lifecycle](#round-lifecycle-and-regression-tests).
+**Done.** Requires [round lifecycle](#round-lifecycle-and-regression-tests).
 
 ### Stable seats and secure rejoining
 

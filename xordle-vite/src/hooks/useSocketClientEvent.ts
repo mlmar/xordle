@@ -1,8 +1,11 @@
 import { useSocketClient } from '@/hooks/useSocketClient';
 import { useEffect, useRef } from 'react';
-import type { SocketAction } from '@xordle/common';
+import type { ServerEventPayloads } from '@xordle/common';
 
-export const useSocketClientEvent = (action: SocketAction, handler: (payload: any) => void): void => {
+export const useSocketClientEvent = <Action extends keyof ServerEventPayloads>(
+    action: Action,
+    handler: (payload: ServerEventPayloads[Action]) => void,
+): void => {
     const client = useSocketClient();
     const handlerRef = useRef(handler);
 
@@ -12,7 +15,7 @@ export const useSocketClientEvent = (action: SocketAction, handler: (payload: an
     }, [handler]);
 
     useEffect(() => {
-        const listener = (payload: any) => handlerRef.current(payload);
+        const listener = (payload: ServerEventPayloads[Action]) => handlerRef.current(payload);
         client.listen(action, listener);
         return () => client.removeListener(action, listener);
     }, [client, action]);

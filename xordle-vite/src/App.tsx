@@ -1,52 +1,118 @@
-import { useReducer, useRef } from 'react';
+import { useEffect, useReducer, useRef } from 'react';
 import './App.css';
 import CONSTANTS from './util/Constants';
 import Menu from './modules/Menu';
 import Game from './modules/Game';
 import { useSocketClient } from '@/hooks/useSocketClient.ts';
 import { useSocketClientEvent } from '@/hooks/useSocketClientEvent.ts';
-import { SocketAction } from '@xordle/common';
+import {
+    RoundStatus,
+    SocketAction,
+    type ClientCommand,
+    type RoomEntryCommand,
+    type RoomSnapshot,
+} from '@xordle/common';
+
+type EntryCommand = Extract<ClientCommand, { action: RoomEntryCommand }>;
+
+interface PendingEntry {
+    command: EntryCommand;
+    canceled: boolean;
+    retries: number;
+    retryTimer?: number;
+}
+
+const RECONNECT_RETRY_MS = 100;
+const MAX_RECONNECT_RETRIES = 5;
 
 const App = () => {
     const client = useSocketClient();
     const [state, dispatch] = useReducer(reducer, initialState);
 
-    const sending = useRef(false);
+    const pendingEntry = useRef<PendingEntry | null>(null);
+    const connectionId = useRef<string | null>(null);
 
-    useSocketClientEvent(SocketAction.CREATE, (room: string) => {
-        client.setRoom(room);
-        dispatch({ type: 'viewJoin', payload: room });
-        sending.current = false;
-    });
+    useEffect(() => () => window.clearTimeout(pendingEntry.current?.retryTimer), []);
 
-    useSocketClientEvent(SocketAction.VERIFY, (room: string) => {
-        sending.current = false;
-        if (!room) {
-            dispatch({ type: 'viewMain' });
-        } else {
-            client.setRoom(room);
-            dispatch({ type: 'viewJoin', payload: room });
+    const rememberConnection = () => {
+        if (connectionId.current) localStorage.setItem('xordle_id', connectionId.current);
+    };
+
+    const finishEntry = () => {
+        window.clearTimeout(pendingEntry.current?.retryTimer);
+        pendingEntry.current = null;
+        rememberConnection();
+    };
+
+    const requestEntry = (command: EntryCommand): boolean => {
+        if (pendingEntry.current || !client.emit(command)) return false;
+
+        pendingEntry.current = { command, canceled: false, retries: 0 };
+        return true;
+    };
+
+    // Send the saved name first so subsequent room commands use it.
+    useSocketClientEvent(SocketAction.SET_ID, (id) => {
+        const previousID = localStorage.getItem('xordle_id');
+        const previousName = localStorage.getItem('xordle_name');
+        connectionId.current = id;
+
+        if (previousName !== null) client.setName(previousName);
+
+        // A second refresh can still use the previous ID while the first reconnect is pending.
+        if (previousID && requestEntry({ action: SocketAction.RECONNECT, payload: { previousID } })) {
+            return;
         }
+
+        rememberConnection();
     });
 
-    useSocketClientEvent(SocketAction.RECONNECT, (success) => {
-        if (!success) dispatch({ type: 'viewMain' });
+    useSocketClientEvent(SocketAction.ROOM_SNAPSHOT, ({ snapshot, entry }) => {
+        if (!entry) {
+            dispatch({ type: 'updateRoom', snapshot });
+            return;
+        }
+
+        // Only the entry response can resolve a request. Queued room broadcasts can arrive first.
+        const pending = pendingEntry.current;
+        if (!pending || pending.command.action !== entry) return;
+
+        finishEntry();
+        if (!pending.canceled) dispatch({ type: 'viewGame', snapshot });
+    });
+
+    useSocketClientEvent(SocketAction.ROOM_ENTRY_FAILED, ({ command, reason }) => {
+        const entry = pendingEntry.current;
+        if (!entry || entry.command.action !== command) return;
+
+        // Give the previous connection a short window to close without taking over a live tab.
+        if (!entry.canceled && reason === 'reconnect-pending-close' && entry.retries < MAX_RECONNECT_RETRIES) {
+            entry.retries++;
+            entry.retryTimer = window.setTimeout(() => {
+                entry.retryTimer = undefined;
+                if (!client.emit(entry.command)) finishEntry();
+            }, RECONNECT_RETRY_MS);
+            return;
+        }
+
+        finishEntry();
+        if (!entry.canceled) dispatch({ type: 'viewMain' });
     });
 
     const handleMenuClick = (id: string) => {
-        if (sending.current) return;
+        if (pendingEntry.current) return;
 
         switch (id) {
             case CONSTANTS.CREATE:
-                sending.current = true;
-                client.emit(SocketAction.CREATE);
+                requestEntry({ action: SocketAction.CREATE });
                 break;
             case CONSTANTS.JOIN:
                 dispatch({ type: 'viewCodeInput' });
                 break;
             case CONSTANTS.PLAY:
-                sending.current = true;
-                client.emit(SocketAction.VERIFY, { room: state.room });
+                if (state.roomCode.length === 5) {
+                    requestEntry({ action: SocketAction.JOIN, payload: { room: state.roomCode } });
+                }
                 break;
             default:
                 console.log(id);
@@ -55,7 +121,15 @@ const App = () => {
     };
 
     const handleBack = () => {
-        client.emit(SocketAction.LEAVE);
+        const entry = pendingEntry.current;
+        if (entry?.retryTimer !== undefined) {
+            finishEntry();
+        } else if (entry) {
+            // LEAVE follows an in-flight entry on the wire. Ignore that entry's eventual reply.
+            entry.canceled = true;
+        }
+
+        client.emit({ action: SocketAction.LEAVE });
         dispatch({ type: 'viewMain' });
     };
 
@@ -81,14 +155,14 @@ const App = () => {
                     className='input'
                     type='text'
                     placeholder='ROOM CODE'
-                    value={state.room || ''}
+                    value={state.roomCode}
                     onChange={handleCodeInput}
                     spellCheck='false'
                     autoComplete='false'
                     autoFocus
                 />
                 <button
-                    className={'flex play-btn ' + (state.room?.length === 5 ? '' : 'hidden')}
+                    className={'flex play-btn ' + (state.roomCode.length === 5 ? '' : 'hidden')}
                     onClick={() => handleMenuClick(CONSTANTS.PLAY)}
                 >
                     <img src={CONSTANTS.TRIANGLE_RIGHT} alt='Play Button' />
@@ -108,7 +182,6 @@ const App = () => {
             payload: val,
         });
 
-        client.name = val;
         client.setName(val);
     };
 
@@ -119,7 +192,7 @@ const App = () => {
                     className='input'
                     type='text'
                     placeholder='PLAYER NAME'
-                    value={state.name || ''}
+                    value={state.name}
                     onChange={handleNameInput}
                     spellCheck='false'
                     autoComplete='false'
@@ -130,14 +203,20 @@ const App = () => {
     };
 
     const getView = () => {
-        const backBtn = state.view && (
+        const backBtn = state.view !== 'main' && (
             <button className='back-btn' onClick={handleBack}>
                 BACK
             </button>
         );
         switch (state.view) {
             case 'game':
-                return <Game room={state.room ?? ''}>{backBtn}</Game>;
+                return (
+                    state.snapshot && (
+                        <Game snapshot={state.snapshot} resetCount={state.resetCount}>
+                            {backBtn}
+                        </Game>
+                    )
+                );
             case 'codeInput':
                 return (
                     <section className='main-screen flex-col flex-fill'>
@@ -162,34 +241,52 @@ const App = () => {
 };
 
 type XordleState = {
-    view: string | null;
-    room: string | undefined | null;
-    name: string | undefined | null;
+    view: 'main' | 'codeInput' | 'game';
+    roomCode: string;
+    name: string;
+    snapshot: RoomSnapshot | null;
+    resetCount: number;
 };
 
-const reducer = (state: XordleState, action: { type: string; payload?: string | null | undefined }) => {
-    const { type, payload } = action;
+type AppAction =
+    | { type: 'viewMain' | 'viewCodeInput' }
+    | { type: 'viewGame' | 'updateRoom'; snapshot: RoomSnapshot }
+    | { type: 'setCodeInput' | 'setNameInput'; payload: string };
 
-    switch (type) {
+// Ignore queued updates for a room after Back has cleared its snapshot.
+const reducer = (state: XordleState, action: AppAction): XordleState => {
+    switch (action.type) {
         case 'viewMain':
-            return { ...state, view: null, room: null };
-        case 'viewJoin':
-            return { ...state, view: 'game', room: payload };
+            return { ...state, view: 'main', roomCode: '', snapshot: null };
+        case 'viewGame':
+            return { ...state, view: 'game', snapshot: action.snapshot, resetCount: 0 };
+        case 'updateRoom': {
+            if (state.snapshot?.room.id !== action.snapshot.room.id) return state;
+
+            // Count resets even when React batches the lobby and next start into one render.
+            const reset =
+                state.snapshot.room.status !== RoundStatus.Lobby && action.snapshot.room.status === RoundStatus.Lobby;
+            return {
+                ...state,
+                snapshot: action.snapshot,
+                resetCount: state.resetCount + Number(reset),
+            };
+        }
         case 'viewCodeInput':
             return { ...state, view: 'codeInput' };
         case 'setCodeInput':
-            return { ...state, room: payload };
+            return { ...state, roomCode: action.payload };
         case 'setNameInput':
-            return { ...state, name: payload };
-        default:
-            return { ...state };
+            return { ...state, name: action.payload };
     }
 };
 
-const initialState = {
-    view: null,
-    room: null,
-    name: localStorage.getItem('xordle_name'),
+const initialState: XordleState = {
+    view: 'main',
+    roomCode: '',
+    name: localStorage.getItem('xordle_name') ?? '',
+    snapshot: null,
+    resetCount: 0,
 };
 
 export default App;

@@ -1,26 +1,15 @@
 import Room, { RoundStatus } from './Room';
 import type Player from './Player';
 import * as WordUtil from './WordUtil';
-import type { WinEntry, Settings } from '@xordle/common';
+import { Setting, type GuessResult, type Settings, type WinEntry, type XordleRoomData } from '@xordle/common';
 
-const SETTINGS_IDS = {
-    STOP_AT_FIRST_WINNER: 'STOP AT FIRST WINNER',
-    WIN_BY_LEAST_ATTEMPTS: 'WIN BY LEAST ATTEMPTS',
-    GUESS_TIMER: 'GUESS TIMER',
-    GAME_TIMER: 'GAME TIMER',
-    SIX_ATTEMPTS: 'SIX ATTEMPTS',
-    CHAIN: 'CHAIN',
-} as const;
-
-type SettingsKey = (typeof SETTINGS_IDS)[keyof typeof SETTINGS_IDS];
-
-const SETTINGS: Record<SettingsKey, boolean> = {
-    [SETTINGS_IDS.STOP_AT_FIRST_WINNER]: true,
-    [SETTINGS_IDS.GUESS_TIMER]: false,
-    [SETTINGS_IDS.GAME_TIMER]: true,
-    [SETTINGS_IDS.WIN_BY_LEAST_ATTEMPTS]: false,
-    [SETTINGS_IDS.SIX_ATTEMPTS]: false,
-    [SETTINGS_IDS.CHAIN]: false,
+const SETTINGS: Settings = {
+    [Setting.STOP_AT_FIRST_WINNER]: true,
+    [Setting.GUESS_TIMER]: false,
+    [Setting.GAME_TIMER]: true,
+    [Setting.WIN_BY_LEAST_ATTEMPTS]: false,
+    [Setting.SIX_ATTEMPTS]: false,
+    [Setting.CHAIN]: false,
 };
 
 const TIME_LIMIT = 120;
@@ -52,7 +41,7 @@ class XordleRoom extends Room {
         this.settings = { ...SETTINGS };
     }
 
-    getData() {
+    getData(): XordleRoomData {
         return {
             ...super.getData(),
             word: this.status === RoundStatus.Finished ? this.word : null,
@@ -67,7 +56,7 @@ class XordleRoom extends Room {
 
     setSettings(id: string, settings: Partial<Settings>): Settings {
         if (this.host === id) {
-            this.settings = { ...this.settings, ...settings } as Settings;
+            this.settings = { ...this.settings, ...settings };
         }
         return this.settings;
     }
@@ -99,28 +88,29 @@ class XordleRoom extends Room {
         return users;
     }
 
-    refreshUser(previousID: string, currentID: string): void {
-        super.refreshUser(previousID, currentID);
+    refreshUser(previousID: string, currentID: string): boolean {
+        if (!super.refreshUser(previousID, currentID)) return false;
+
+        // A returning winner still appears once under their new connection ID.
         this.winOrder = this.winOrder.map((item) => ({
             ...item,
             id: item.id === previousID ? currentID : item.id,
         }));
+        return true;
     }
 
-    enterWord(id: string, currentWord: string[]): boolean | undefined {
+    // Only accepted guesses can update standings or finish the round.
+    enterWord(id: string, currentWord: string[]): GuessResult {
         const player = this.players.get(id);
 
         if (this.status !== RoundStatus.Active || !player?.inProgress) {
-            return;
+            return { kind: 'rejected', reason: 'ineligible' };
         }
 
-        const previousAttempts = player.getAttempts();
-        const correct = player.enterWord(currentWord, this.word);
+        const result = player.enterWord(currentWord, this.word);
+        if (result.kind === 'rejected') return result;
 
-        // A miss and an invalid guess both return false, but only a miss uses an attempt.
-        if (player.getAttempts() === previousAttempts) return false;
-
-        if (correct) {
+        if (result.correct) {
             this.winOrder.push({
                 id: id,
                 name: player.getName(),
@@ -129,34 +119,34 @@ class XordleRoom extends Room {
 
             // With fewest-attempts ranking, a later solve can take first place.
             let rank = this.winOrder.length;
-            if (this.settings[SETTINGS_IDS.WIN_BY_LEAST_ATTEMPTS]) {
+            if (this.settings[Setting.WIN_BY_LEAST_ATTEMPTS]) {
                 this.winOrder = this.winOrder.sort((a, b) => a.attempts - b.attempts);
                 rank = this.winOrder.findIndex((p) => p.id === id) + 1;
             }
 
             this.message = '#' + rank + ' - ' + player.getName();
-        } else if (this.settings[SETTINGS_IDS.SIX_ATTEMPTS] && player.getAttempts() >= this.maxAttempts) {
+        } else if (this.settings[Setting.SIX_ATTEMPTS] && player.getAttempts() >= this.maxAttempts) {
             player.setInProgress(false);
         }
 
-        if (correct && this.settings[SETTINGS_IDS.STOP_AT_FIRST_WINNER]) {
+        if (result.correct && this.settings[Setting.STOP_AT_FIRST_WINNER]) {
             this.finish();
         } else {
             this.finishIfNobodyCanGuess();
         }
 
-        return correct;
+        return result;
     }
 
     decrementCountdown(): void {
         if (this.status !== RoundStatus.Active || this.paused) return;
 
         // The guess timer expires each player's oldest clue. The game timer ends the round.
-        if (this.settings[SETTINGS_IDS.GUESS_TIMER]) {
+        if (this.settings[Setting.GUESS_TIMER]) {
             this.players.forEach((player) => player.setCountdown((countdown) => countdown - 1));
         }
 
-        if (this.settings[SETTINGS_IDS.GAME_TIMER]) {
+        if (this.settings[Setting.GAME_TIMER]) {
             this.countdown--;
 
             if (this.countdown === 0) {
@@ -168,7 +158,7 @@ class XordleRoom extends Room {
     start(): boolean {
         if (this.status !== RoundStatus.Lobby) return false;
 
-        const openingWord = this.settings[SETTINGS_IDS.CHAIN] ? this.prevWord : '';
+        const openingWord = this.settings[Setting.CHAIN] ? this.prevWord : '';
         this.word = WordUtil.getRandomWord(openingWord);
         this.status = RoundStatus.Active;
         this.paused = false;

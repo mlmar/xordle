@@ -2,215 +2,337 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
-import type { PlayerData, ServerUpdate, XordleRoomData } from '@xordle/common';
+import {
+    RoundStatus,
+    Setting,
+    SocketAction,
+    type RoomEntryCommand,
+    type RoomSnapshot,
+    type ServerEvent,
+} from '@xordle/common';
 import ws from 'ws';
 import initSocketServer from '../src/socket/SocketServer';
 import { get as getRoom } from '../src/util/RoomUtil';
 
 // Exercise the real socket handlers without binding a network port.
 class TestSocket extends EventEmitter {
-    private messages: { action: string; payload?: unknown }[] = [];
+    readonly readyState = ws.OPEN;
+    private messages: ServerEvent[] = [];
 
     send(message: string): void {
         this.messages.push(JSON.parse(message));
     }
 
     receive(action: string, payload?: unknown): void {
-        this.emit('message', JSON.stringify({ action, payload }));
+        this.receiveRaw(JSON.stringify({ action, payload }));
     }
 
-    drain() {
+    receiveRaw(message: string, isBinary = false): void {
+        this.emit('message', Buffer.from(message), isBinary);
+    }
+
+    drain(): ServerEvent[] {
         return this.messages.splice(0);
     }
 }
 
-function joinRoom(t: TestContext) {
+function connectSockets(t: TestContext) {
     const connections = new EventEmitter();
     t.mock.method(ws, 'Server', function () {
         return connections;
     });
     initSocketServer(createServer());
 
-    const host = new TestSocket();
-    const guest = new TestSocket();
-    connections.emit('connection', host);
-    connections.emit('connection', guest);
+    return () => {
+        const socket = new TestSocket();
+        connections.emit('connection', socket);
 
-    // Capture the assigned IDs so snapshots can be checked against their recipients.
-    const [hostId] = host.drain();
-    const [guestId] = guest.drain();
-    assert.equal(hostId.action, 'SET_ID');
-    assert.equal(guestId.action, 'SET_ID');
+        const [message] = socket.drain();
+        assert.equal(message.action, SocketAction.SET_ID);
 
+        return { socket, id: message.payload };
+    };
+}
+
+// Assert that a room-state change sends exactly one complete frame per recipient.
+function readSnapshot(socket: TestSocket, entry?: RoomEntryCommand): RoomSnapshot {
+    const messages = socket.drain();
+    assert.equal(messages.length, 1);
+
+    const [event] = messages;
+    assert.equal(event.action, SocketAction.ROOM_SNAPSHOT);
+    assert.equal(event.payload.entry, entry);
+    return event.payload.snapshot;
+}
+
+function createRoom(t: TestContext, host: TestSocket) {
+    host.receive('SET_NAME', { name: 'HOST' });
     host.receive('CREATE');
-    const [created] = host.drain();
-    assert.equal(created.action, 'CREATE');
-    const roomId = created.payload;
-    assert.ok(typeof roomId === 'string');
 
-    const room = getRoom(roomId);
+    const snapshot = readSnapshot(host, SocketAction.CREATE);
+    const room = getRoom(snapshot.room.id);
     assert.ok(room);
     t.after(() => room.stopInterval());
 
-    host.receive('JOIN', { room: roomId });
-    host.drain();
-    guest.receive('JOIN', { room: roomId });
-
-    return { host, guest, room, roomId, hostId: hostId.payload, guestId: guestId.payload };
+    return { room, snapshot };
 }
 
-test('join sends a snapshot only to the guest and a lobby departure sends a shared update', (t) => {
-    const { host, guest, guestId } = joinRoom(t);
+function joinRoom(t: TestContext) {
+    const connect = connectSockets(t);
+    const { socket: host, id: hostId } = connect();
+    const { socket: guest, id: guestId } = connect();
+    const { room } = createRoom(t, host);
 
-    const hostJoin = host.drain();
-    const guestJoin = guest.drain();
+    guest.receive('SET_NAME', { name: 'GUEST' });
+    guest.receive('JOIN', { room: room.getID() });
+    readSnapshot(host);
+    readSnapshot(guest, SocketAction.JOIN);
 
-    assert.deepEqual(
-        hostJoin.map(({ action }) => action),
-        ['JOIN'],
-    );
-    assert.deepEqual(
-        guestJoin.map(({ action }) => action),
-        ['SETTINGS_UPDATE', 'JOIN', 'SERVER_UPDATE'],
-    );
+    return { connect, host, guest, room, hostId, guestId };
+}
 
-    const guestSnapshot = guestJoin[2].payload as ServerUpdate;
-    assert.equal(guestSnapshot.room.playerCount, 2);
-    assert.equal(guestSnapshot.player.id, guestId);
-    assert.equal(guestSnapshot.player.inProgress, false);
+test('create, join, settings, and lobby departure share complete recipient snapshots', (t) => {
+    const connect = connectSockets(t);
+    const { socket: host, id: hostId } = connect();
+    const { socket: guest, id: guestId } = connect();
+    const { room, snapshot: created } = createRoom(t, host);
+
+    assert.equal(created.room.isHost, true);
+    assert.equal(created.room.playerCount, 1);
+    assert.equal(created.room.status, RoundStatus.Lobby);
+    assert.equal(created.player.id, hostId);
+    assert.deepEqual(created.settings, room.getSettings());
+
+    guest.receive('JOIN', { room: created.room.id });
+
+    const hostJoined = readSnapshot(host);
+    const guestJoined = readSnapshot(guest, SocketAction.JOIN);
+    assert.equal(hostJoined.room.playerCount, 2);
+    assert.equal(hostJoined.room.isHost, true);
+    assert.equal(guestJoined.room.isHost, false);
+    assert.equal(guestJoined.player.id, guestId);
+    assert.equal(guestJoined.player.inProgress, false);
+    assert.deepEqual(guestJoined.settings, created.settings);
+    assert.ok(!JSON.stringify(guestJoined).includes(hostId));
+
+    guest.receive('JOIN', { room: created.room.id });
+    assert.deepEqual(readSnapshot(guest, SocketAction.JOIN), guestJoined);
+    assert.deepEqual(host.drain(), []);
+
+    host.receive('SETTINGS_UPDATE', { settings: { [Setting.GAME_TIMER]: false } });
+    assert.equal(readSnapshot(host).settings[Setting.GAME_TIMER], false);
+    assert.equal(readSnapshot(guest).settings[Setting.GAME_TIMER], false);
 
     guest.receive('LEAVE');
-
-    const hostLeave = host.drain();
-    assert.deepEqual(
-        hostLeave.map(({ action }) => action),
-        ['UPDATE'],
-    );
-    assert.equal((hostLeave[0].payload as XordleRoomData).playerCount, 1);
+    assert.equal(readSnapshot(host).room.playerCount, 1);
     assert.deepEqual(guest.drain(), []);
 });
 
-test('a finishing guess and reset send shared state before each player snapshot', (t) => {
-    const { host, guest, room, roomId, hostId, guestId } = joinRoom(t);
-    host.drain();
-    guest.drain();
+test('guesses report acceptance or rejection and keep peer boards and IDs private through reveal and reset', (t) => {
+    const { host, guest, room, hostId, guestId } = joinRoom(t);
 
     host.receive('START');
-
-    for (const player of [host, guest]) {
-        const started = player.drain();
-        assert.deepEqual(
-            started.map(({ action }) => action),
-            ['SETTINGS_UPDATE', 'SERVER_UPDATE'],
-        );
-        assert.equal((started[1].payload as ServerUpdate).player.inProgress, true);
+    room.setWord('ABACK');
+    for (const socket of [host, guest]) {
+        const started = readSnapshot(socket);
+        assert.equal(started.room.status, RoundStatus.Active);
+        assert.equal(started.room.word, null);
+        assert.equal(started.player.inProgress, true);
     }
 
-    room.setWord('ABACK');
+    guest.receive('ENTER_WORD', { current: 'crane'.split('') });
+
+    const miss = guest.drain();
+    assert.equal(miss.length, 2);
+    assert.equal(miss[0].action, SocketAction.ROOM_SNAPSHOT);
+    assert.deepEqual(miss[1], { action: 'GUESS_RESULT', payload: { kind: 'accepted', correct: false } });
+    assert.equal(miss[0].payload.snapshot.player.attempts, 1);
+    assert.ok(!JSON.stringify(miss).includes(hostId));
+    const hostMiss = readSnapshot(host);
+    assert.deepEqual(hostMiss.player.history, []);
+    assert.ok(!JSON.stringify(hostMiss).includes(guestId));
+
+    for (const [word, reason] of [
+        ['CRANE', 'duplicate'],
+        ['ZZZZZ', 'unknown-word'],
+    ]) {
+        guest.receive('ENTER_WORD', { current: word.split('') });
+
+        assert.deepEqual(guest.drain(), [{ action: 'GUESS_RESULT', payload: { kind: 'rejected', reason } }]);
+        assert.deepEqual(host.drain(), []);
+        assert.equal(room.getPlayerData(guestId)?.attempts, 1);
+    }
+
     host.receive('ENTER_WORD', { current: 'ABACK'.split('') });
 
-    const hostFinish = host.drain();
-    const guestFinish = guest.drain();
+    const solve = host.drain();
+    assert.equal(solve.length, 2);
+    assert.equal(solve[0].action, SocketAction.ROOM_SNAPSHOT);
+    assert.deepEqual(solve[1], { action: 'GUESS_RESULT', payload: { kind: 'accepted', correct: true } });
+
+    const hostFinish = solve[0].payload.snapshot;
+    const guestFinish = readSnapshot(guest);
+    assert.equal(hostFinish.room.word, 'ABACK');
     assert.deepEqual(
-        hostFinish.map(({ action }) => action),
-        ['UPDATE', 'SERVER_UPDATE', 'PLAYER_UPDATE'],
+        hostFinish.player.history.map((row) => row.map(({ letter }) => letter).join('')),
+        ['ABACK'],
     );
+    assert.ok(!JSON.stringify(hostFinish).includes(guestId));
+
+    assert.equal(guestFinish.room.status, RoundStatus.Finished);
+    assert.equal(guestFinish.room.word, 'ABACK');
+    assert.deepEqual(guestFinish.room.winOrder, [{ name: 'HOST', attempts: 1 }]);
     assert.deepEqual(
-        guestFinish.map(({ action }) => action),
-        ['UPDATE', 'SERVER_UPDATE'],
+        guestFinish.player.history.map((row) => row.map(({ letter }) => letter).join('')),
+        ['CRANE'],
     );
-    assert.equal((hostFinish[0].payload as XordleRoomData).word, 'ABACK');
+    assert.equal(guestFinish.player.inProgress, false);
+    assert.ok(!JSON.stringify(guestFinish).includes(hostId));
 
-    const hostSnapshot = hostFinish[1].payload as ServerUpdate;
-    const guestSnapshot = guestFinish[1].payload as ServerUpdate;
-    assert.equal(hostSnapshot.player.id, hostId);
-    assert.equal(hostSnapshot.player.history.length, 1);
-    assert.equal(guestSnapshot.player.id, guestId);
-    assert.deepEqual(guestSnapshot.player.history, []);
-    assert.equal(guestSnapshot.player.inProgress, false);
-    assert.deepEqual(hostFinish[2].payload, { ...hostSnapshot.player, correct: true });
-
-    // Leaving after the reveal only changes room membership. Rejoin to verify a two-player reset.
-    guest.receive('LEAVE');
-
-    assert.deepEqual(
-        host.drain().map(({ action }) => action),
-        ['UPDATE'],
-    );
-    assert.deepEqual(guest.drain(), []);
-
-    guest.receive('JOIN', { room: roomId });
-    host.drain();
-    guest.drain();
-
-    host.receive('END');
-
-    for (const player of [host, guest]) {
-        const reset = player.drain();
-        assert.deepEqual(
-            reset.map(({ action }) => action),
-            ['UPDATE', 'SERVER_UPDATE'],
-        );
-
-        const snapshot = reset[1].payload as ServerUpdate;
-        assert.equal(snapshot.room.status, 0);
-        assert.equal(snapshot.room.word, null);
-        assert.deepEqual(snapshot.player.history, []);
-        assert.equal(snapshot.player.inProgress, false);
-    }
-});
-
-test('departure of the last eligible player sends a final snapshot to the remaining player', (t) => {
-    const { host, guest, room, guestId } = joinRoom(t);
-    host.receive('SETTINGS_UPDATE', { settings: { 'STOP AT FIRST WINNER': false } });
-    host.receive('START');
-    room.setWord('ABACK');
-    host.drain();
-    guest.drain();
-
-    // The guest solves while the host can still guess, so the active round continues.
-    guest.receive('ENTER_WORD', { current: 'ABACK'.split('') });
-
-    const guestSolve = guest.drain();
-    const hostUpdate = host.drain();
-
-    assert.deepEqual(
-        guestSolve.map(({ action }) => action),
-        ['UPDATE', 'PLAYER_UPDATE'],
-    );
-    assert.deepEqual(
-        hostUpdate.map(({ action }) => action),
-        ['UPDATE'],
-    );
-    assert.equal((hostUpdate[0].payload as XordleRoomData).status, 1);
-
-    const guestAcknowledgment = guestSolve[1].payload as PlayerData & { correct: boolean };
-    assert.equal(guestAcknowledgment.correct, true);
-
-    // A player who already solved still receives the legacy acknowledgment for a rejected guess.
-    guest.receive('ENTER_WORD', { current: 'CRANE'.split('') });
-
+    guest.receive('ENTER_WORD', { current: 'SLATE'.split('') });
     assert.deepEqual(guest.drain(), [
         {
-            action: 'PLAYER_UPDATE',
-            payload: { ...guestAcknowledgment, correct: false },
+            action: 'GUESS_RESULT',
+            payload: { kind: 'rejected', reason: 'ineligible' },
         },
     ]);
     assert.deepEqual(host.drain(), []);
 
+    host.receive('END');
+
+    for (const socket of [host, guest]) {
+        const reset = readSnapshot(socket);
+        assert.equal(reset.room.status, RoundStatus.Lobby);
+        assert.equal(reset.room.word, null);
+        assert.deepEqual(reset.room.winOrder, []);
+        assert.deepEqual(reset.player.history, []);
+        assert.equal(reset.player.inProgress, false);
+    }
+});
+
+test('reconnect attaches an inactive player before sending the snapshot and consumes the prior ID', (t) => {
+    const { connect, host, guest, room, guestId } = joinRoom(t);
+
+    host.receive('START');
+    room.setWord('ABACK');
+    readSnapshot(host);
+    readSnapshot(guest);
+
+    guest.receive('ENTER_WORD', { current: 'CRANE'.split('') });
+    const [before] = guest.drain();
+    assert.equal(before.action, SocketAction.ROOM_SNAPSHOT);
+    readSnapshot(host);
+
+    // A refresh may connect before the previous connection has finished closing.
+    const { socket: returning, id } = connect();
+    returning.receive('RECONNECT', { previousID: guestId });
+    assert.deepEqual(returning.drain(), [
+        {
+            action: 'ROOM_ENTRY_FAILED',
+            payload: { command: 'RECONNECT', reason: 'reconnect-pending-close' },
+        },
+    ]);
+    assert.deepEqual(host.drain(), []);
+    assert.equal(room.getPlayerData(guestId)?.attempts, 1);
+
+    guest.emit('close');
+    assert.equal(readSnapshot(host).room.playerCount, 1);
+
+    returning.receive('RECONNECT', { previousID: guestId });
+
+    const restored = readSnapshot(returning, SocketAction.RECONNECT);
+    assert.deepEqual(restored, {
+        ...before.payload.snapshot,
+        player: { ...before.payload.snapshot.player, id },
+    });
+    assert.equal(readSnapshot(host).room.playerCount, 2);
+
+    const { socket: later } = connect();
+    later.receive('RECONNECT', { previousID: guestId });
+    assert.deepEqual(later.drain(), [
+        {
+            action: 'ROOM_ENTRY_FAILED',
+            payload: { command: 'RECONNECT', reason: 'reconnect-unavailable' },
+        },
+    ]);
+    assert.deepEqual(host.drain(), []);
+});
+
+test('invalid commands cannot change state and a valid command still works', (t) => {
+    const { host, guest, room } = joinRoom(t);
+    const before = room.getSettings();
+
+    host.receiveRaw('not JSON');
+    host.receiveRaw('null');
+    host.receiveRaw('{"action":"START"}', true);
+    host.receive('MISSING_ACTION');
+    host.receive('START', {});
+    host.receive('SETTINGS_UPDATE', { settings: { [Setting.GAME_TIMER]: false, invalid: true } });
+    host.receive('SETTINGS_UPDATE', { settings: { [Setting.GAME_TIMER]: 'false' } });
+
+    guest.receive('START');
+    guest.receive('SETTINGS_UPDATE', { settings: { [Setting.GAME_TIMER]: false } });
+
+    assert.equal(room.getData().status, RoundStatus.Lobby);
+    assert.deepEqual(room.getSettings(), before);
+    assert.deepEqual(host.drain(), []);
+    assert.deepEqual(guest.drain(), []);
+
+    host.receive('START');
+    assert.equal(readSnapshot(host).room.status, RoundStatus.Active);
+    assert.equal(readSnapshot(guest).room.status, RoundStatus.Active);
+
+    guest.receive('ENTER_WORD');
+    guest.receive('ENTER_WORD', { current: ['CR', 'A', 'N', 'E', ''] });
+    assert.deepEqual(guest.drain(), []);
+    assert.deepEqual(host.drain(), []);
+});
+
+test('room entry failure returns a typed reply without attaching the socket', (t) => {
+    const connect = connectSockets(t);
+    const { socket } = connect();
+
+    socket.receive('JOIN', { room: '12345' });
+    assert.deepEqual(socket.drain(), []);
+
+    socket.receive('JOIN', { room: 'ABCDE' });
+    assert.deepEqual(socket.drain(), [
+        {
+            action: 'ROOM_ENTRY_FAILED',
+            payload: { command: 'JOIN', reason: 'room-unavailable' },
+        },
+    ]);
+
+    const { snapshot } = createRoom(t, socket);
+    assert.equal(snapshot.room.playerCount, 1);
+});
+
+test('timer ticks and a departure that finishes the round both deliver current snapshots', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { host, guest, room } = joinRoom(t);
+    host.receive('SETTINGS_UPDATE', { settings: { [Setting.STOP_AT_FIRST_WINNER]: false } });
+    readSnapshot(host);
+    readSnapshot(guest);
+
+    host.receive('START');
+    room.setWord('ABACK');
+    const started = readSnapshot(host);
+    readSnapshot(guest);
+
+    t.mock.timers.tick(1000);
+    assert.equal(readSnapshot(host).room.timeRemaining, started.room.timeRemaining - 1);
+    assert.equal(readSnapshot(guest).room.timeRemaining, started.room.timeRemaining - 1);
+
+    guest.receive('ENTER_WORD', { current: 'ABACK'.split('') });
+    guest.drain();
+    assert.equal(readSnapshot(host).room.status, RoundStatus.Active);
+
     host.receive('LEAVE');
 
-    const guestFinish = guest.drain();
-    assert.deepEqual(
-        guestFinish.map(({ action }) => action),
-        ['UPDATE', 'SERVER_UPDATE'],
-    );
-    assert.equal((guestFinish[0].payload as XordleRoomData).word, 'ABACK');
+    const finished = readSnapshot(guest);
+    assert.equal(finished.room.status, RoundStatus.Finished);
+    assert.equal(finished.room.isHost, true);
+    assert.equal(finished.room.word, 'ABACK');
+    assert.equal(finished.player.inProgress, false);
     assert.deepEqual(host.drain(), []);
-
-    const snapshot = guestFinish[1].payload as ServerUpdate;
-    assert.equal(snapshot.room.status, 2);
-    assert.equal(snapshot.room.host, guestId);
-    assert.equal(snapshot.player.id, guestId);
-    assert.equal(snapshot.player.inProgress, false);
 });

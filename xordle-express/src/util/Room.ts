@@ -1,17 +1,10 @@
 import Player from './Player';
-import type { RoomData } from '@xordle/common';
+import { RoundStatus, type RoomData } from '@xordle/common';
 
 const generateName = (users: Set<string>, name?: string): string =>
     name || 'PLAYER ' + users.size;
 
-export type { RoomData };
-
-// These numeric values are sent to clients in room updates.
-export enum RoundStatus {
-    Lobby = 0,
-    Active = 1,
-    Finished = 2,
-}
+export { RoundStatus, type RoomData };
 
 class Room {
     id: string;
@@ -106,13 +99,14 @@ class Room {
         return this.users;
     }
 
-    refreshUser(previousID: string, currentID: string): void {
+    refreshUser(previousID: string, currentID: string): boolean {
         const player = this.inactivePlayers.get(previousID);
-        if (player) {
-            player.setID(currentID);
-            this.inactivePlayers.set(currentID, player);
-            this.inactivePlayers.delete(previousID);
-        }
+        if (!player) return false;
+
+        player.setID(currentID);
+        this.inactivePlayers.set(currentID, player);
+        this.inactivePlayers.delete(previousID);
+        return true;
     }
 
     getUsers(): string[] {
