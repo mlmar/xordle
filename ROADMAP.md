@@ -36,6 +36,8 @@ See the [implementation plan](docs/plans/round-lifecycle.md) and [PR #2](https:/
 
 Define commands, guess outcomes, and a per-player snapshot in the shared workspace. Validate incoming commands at the WebSocket boundary. Use the same snapshot on join, reconnect, and updates, with the answer and other players’ boards hidden until the reveal.
 
+See the [implementation plan](docs/plans/typed-websocket-messages.md).
+
 **Planned.** Requires [round lifecycle](#round-lifecycle-and-regression-tests).
 
 ### Stable seats and secure rejoining
