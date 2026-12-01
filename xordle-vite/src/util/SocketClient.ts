@@ -1,3 +1,4 @@
+import { SocketAction } from '@xordle/common';
 import { SOCKET_URL } from './SystemUtil';
 
 type ActionCallback = (payload: any) => void;
@@ -8,14 +9,14 @@ export class SocketClient {
     room: string | null = null;
 
     private ws: WebSocket | null = null;
-    private listeners = new Map<string, ActionCallback[]>();
+    private listeners = new Map<SocketAction, ActionCallback[]>();
 
     private handleSetId = (id: string) => {
         this.id = id;
         const previousID = localStorage.getItem('xordle_id');
         if (previousID) {
             console.log('Reconnecting...');
-            this.emit('RECONNECT', { previousID });
+            this.emit(SocketAction.RECONNECT, { previousID });
         }
         const previousName = localStorage.getItem('xordle_name');
         if (previousName) {
@@ -25,34 +26,24 @@ export class SocketClient {
         console.log('Socket initialized');
     };
 
-    listen(action: string, func: ActionCallback): void {
-        const actions = action.split(' ');
-        actions.forEach((a) => {
-            a = a.trim();
-            if (!this.listeners.has(a)) {
-                this.listeners.set(a, []);
-            }
-            this.listeners.get(a)!.push(func);
-        });
+    listen(action: SocketAction, callback: ActionCallback): void {
+        const listeners = this.listeners.get(action) ?? [];
+        listeners.push(callback);
+        this.listeners.set(action, listeners);
     }
 
-    removeListener(action: string, func: ActionCallback): void {
-        const actions = action.split(' ');
-        actions.forEach((a) => {
-            a = a.trim();
-            let functions = this.listeners.get(a);
-            if (functions?.length) {
-                functions = functions.filter((listenerFunc) => listenerFunc !== func);
-                if (functions.length === 0) {
-                    this.listeners.delete(a);
-                } else {
-                    this.listeners.set(a, functions);
-                }
-            }
-        });
+    removeListener(action: SocketAction, callback: ActionCallback): void {
+        const remainingListeners = this.listeners.get(action)?.filter((listener) => listener !== callback);
+
+        if (!remainingListeners?.length) {
+            this.listeners.delete(action);
+            return;
+        }
+
+        this.listeners.set(action, remainingListeners);
     }
 
-    emit<T>(action: string, payload?: T): void {
+    emit<T>(action: SocketAction, payload?: T): void {
         if (this.ws) {
             this.ws.send(JSON.stringify({ action, payload }));
         } else {
@@ -62,7 +53,7 @@ export class SocketClient {
 
     setName(val: string): void {
         localStorage.setItem('xordle_name', val);
-        this.emit('SET_NAME', { name: val });
+        this.emit(SocketAction.SET_NAME, { name: val });
     }
 
     setRoom(val: string | null): void {
@@ -75,8 +66,8 @@ export class SocketClient {
             this.ws.close();
         }
 
-        this.removeListener('SET_ID', this.handleSetId);
-        this.listen('SET_ID', this.handleSetId);
+        this.removeListener(SocketAction.SET_ID, this.handleSetId);
+        this.listen(SocketAction.SET_ID, this.handleSetId);
 
         this.ws = new WebSocket(SOCKET_URL);
 

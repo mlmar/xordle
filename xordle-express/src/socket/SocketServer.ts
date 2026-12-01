@@ -4,7 +4,7 @@ import { Server } from 'http';
 import * as roomUtil from '../util/RoomUtil';
 import { RoundStatus } from '../util/Room';
 import type XordleRoom from '../util/XordleRoom';
-import type { Settings } from '@xordle/common';
+import { SocketAction, type Settings } from '@xordle/common';
 
 interface AppSocket extends ws.WebSocket {
     id: string;
@@ -18,12 +18,13 @@ const CLIENTS = new Map<string, AppSocket>();
 const LISTENERS: Record<string, MessageListener> = {};
 const DISCONNECTED_CLIENTS = new Map<string, string>();
 
-const listen = (action: string, func: MessageListener): void => {
+const listen = (action: SocketAction, func: MessageListener): void => {
     LISTENERS[action] = func;
 };
 
-const broadcast = (sockets: string[], action: string, payload: unknown): void => {
+const broadcast = (sockets: string[], action: SocketAction, payload: unknown): void => {
     const message = JSON.stringify({ action, payload });
+
     sockets?.forEach((id) => {
         const client = CLIENTS.get(id);
         if (client) {
@@ -34,40 +35,30 @@ const broadcast = (sockets: string[], action: string, payload: unknown): void =>
     });
 };
 
-const to = (socket: AppSocket | undefined, action: string, payload: unknown): void => {
+const sendToSocket = (socket: AppSocket | undefined, action: SocketAction, payload: unknown): void => {
     if (!socket) return;
+
     const message = JSON.stringify({ action, payload });
     socket.send(message);
 };
 
 // Each recipient gets the shared room state and their own board.
-const sendRoomUpdate = (room: XordleRoom, ids = room.getActiveUsers()): void => {
+const sendPlayerSnapshots = (room: XordleRoom, ids = room.getActiveUsers()): void => {
     const roomData = room.getData();
 
     ids.forEach((id) => {
-        to(CLIENTS.get(id), 'SERVER_UPDATE', {
+        sendToSocket(CLIENTS.get(id), SocketAction.SERVER_UPDATE, {
             player: room.getPlayerData(id),
             room: roomData,
         });
     });
 };
 
-const publishRoomUpdate = (room: XordleRoom): void => {
-    const ids = room.getActiveUsers();
-    const roomData = room.getData();
-    broadcast(ids, 'UPDATE', roomData);
-
-    // Existing clients use UPDATE for room changes. Round transitions also need player state.
-    if (roomData.status !== RoundStatus.Active) {
-        sendRoomUpdate(room, ids);
-    }
-};
-
 const handleConnection = (socket: AppSocket): void => {
     const id = v4();
     socket.id = id;
     CLIENTS.set(id, socket);
-    to(socket, 'SET_ID', id);
+    sendToSocket(socket, SocketAction.SET_ID, id);
     console.log('STATUS: Client', `[${socket.id}]`, 'connected to server');
 };
 
@@ -103,17 +94,19 @@ const handleJoin = (socket: AppSocket, payload: { room: string }): boolean => {
     console.log('STATUS: Client', `[${socket.id}]`, 'joined room', `[${payload.room}]`);
 
     // Send the joining player a board immediately, including in rooms with no running timer.
-    to(socket, 'SETTINGS_UPDATE', roomObj.getSettings());
-    broadcast([...roomObj.getActiveUsers()], 'JOIN', roomObj.getData());
-    sendRoomUpdate(roomObj, [socket.id]);
+    sendToSocket(socket, SocketAction.SETTINGS_UPDATE, roomObj.getSettings());
+    broadcast(roomObj.getActiveUsers(), SocketAction.JOIN, roomObj.getData());
+    sendPlayerSnapshots(roomObj, [socket.id]);
     return true;
 };
 
 const handleLeave = (socket: AppSocket): void => {
     const { room, id } = socket;
     const roomObj = roomUtil.get(room);
+
     if (!roomObj?.users.has(id)) return;
 
+    const wasActive = roomObj.getData().status === RoundStatus.Active;
     const users = roomObj.removeUser(id);
 
     // Clear membership so closing after an explicit LEAVE does not remove the player again.
@@ -123,17 +116,25 @@ const handleLeave = (socket: AppSocket): void => {
         roomObj.pauseInterval();
         roomUtil.remove(room);
         console.log('PROCESS: Starting room timeout for', `[${room}]`);
-    } else {
-        publishRoomUpdate(roomObj);
+        return;
+    }
+
+    const ids = roomObj.getActiveUsers();
+    const roomData = roomObj.getData();
+    broadcast(ids, SocketAction.UPDATE, roomData);
+
+    // A departure changes player eligibility only when it finishes an active round.
+    if (wasActive && roomData.status === RoundStatus.Finished) {
+        sendPlayerSnapshots(roomObj, ids);
     }
 };
 
-listen('SET_NAME', (socket, payload) => {
+listen(SocketAction.SET_NAME, (socket, payload) => {
     socket.name = payload.name;
     console.log('NAME: Setting name for socket', `[${socket.id}]`, 'to', payload.name);
 });
 
-listen('RECONNECT', (socket, payload) => {
+listen(SocketAction.RECONNECT, (socket, payload) => {
     const { previousID } = payload;
     console.log('RECONNECT: Socket', `[${previousID}]`, 'attempting to connect');
     const room = DISCONNECTED_CLIENTS.get(previousID);
@@ -144,34 +145,34 @@ listen('RECONNECT', (socket, payload) => {
         roomObj.refreshUser(previousID, socket.id);
     }
 
-    to(socket, 'RECONNECT', room);
+    sendToSocket(socket, SocketAction.RECONNECT, room);
 });
 
-listen('CREATE', (socket) => {
+listen(SocketAction.CREATE, (socket) => {
     const room = roomUtil.create(socket.id, socket.name);
     socket.room = room;
-    to(socket, 'CREATE', room);
-    to(socket, 'SETTINGS_UPDATE', roomUtil.get(room)!.getSettings());
+    sendToSocket(socket, SocketAction.CREATE, room);
+    sendToSocket(socket, SocketAction.SETTINGS_UPDATE, roomUtil.get(room)!.getSettings());
     console.log('PROCESS: Creating room', `[${room}]`);
 });
 
-listen('JOIN', handleJoin);
+listen(SocketAction.JOIN, handleJoin);
 
-listen('LEAVE', (socket) => {
+listen(SocketAction.LEAVE, (socket) => {
     handleLeave(socket);
 });
 
-listen('VERIFY', (socket, payload) => {
+listen(SocketAction.VERIFY, (socket, payload) => {
     const { room } = payload;
     if (!roomUtil.get(room)) {
         console.log('ERROR: Room', `[${room}]`, 'does not exist');
-        to(socket, 'VERIFY', false);
+        sendToSocket(socket, SocketAction.VERIFY, false);
     } else {
-        to(socket, 'VERIFY', room);
+        sendToSocket(socket, SocketAction.VERIFY, room);
     }
 });
 
-listen('START', (socket) => {
+listen(SocketAction.START, (socket) => {
     const { room } = socket;
     const roomObj = roomUtil.get(room);
     if (!roomObj || socket.id !== roomObj.host || !roomObj.start()) return;
@@ -179,23 +180,26 @@ listen('START', (socket) => {
     // Send after the countdown changes so the last tick delivers the reveal.
     roomObj.startInterval(() => {
         roomObj.decrementCountdown();
-        sendRoomUpdate(roomObj);
+        sendPlayerSnapshots(roomObj);
     }, 1000);
 
-    broadcast(roomObj.getActiveUsers(), 'SETTINGS_UPDATE', roomObj.getSettings());
-    sendRoomUpdate(roomObj);
+    broadcast(roomObj.getActiveUsers(), SocketAction.SETTINGS_UPDATE, roomObj.getSettings());
+    sendPlayerSnapshots(roomObj);
 });
 
-listen('END', (socket) => {
+listen(SocketAction.END, (socket) => {
     const { room } = socket;
     const roomObj = roomUtil.get(room);
     if (!roomObj || socket.id !== roomObj.host || !roomObj.end()) return;
 
+    const ids = roomObj.getActiveUsers();
+    broadcast(ids, SocketAction.UPDATE, roomObj.getData());
+
     // Reset stops the timer, so send the cleared boards immediately.
-    publishRoomUpdate(roomObj);
+    sendPlayerSnapshots(roomObj, ids);
 });
 
-listen('SETTINGS_UPDATE', (socket, payload: { settings?: Partial<Settings> }) => {
+listen(SocketAction.SETTINGS_UPDATE, (socket, payload: { settings?: Partial<Settings> }) => {
     const { room } = socket;
     const roomObj = roomUtil.get(room);
     if (!roomObj) return;
@@ -203,11 +207,11 @@ listen('SETTINGS_UPDATE', (socket, payload: { settings?: Partial<Settings> }) =>
     if (settings) {
         console.log('SETTINGS: Setting settings for room', `[${room}]`);
         const newSettings = roomObj.setSettings(socket.id, settings);
-        broadcast([...roomObj.getActiveUsers()], 'SETTINGS_UPDATE', newSettings);
+        broadcast(roomObj.getActiveUsers(), SocketAction.SETTINGS_UPDATE, newSettings);
     }
 });
 
-listen('ENTER_WORD', (socket, payload) => {
+listen(SocketAction.ENTER_WORD, (socket, payload) => {
     const { room } = socket;
     const roomObj = roomUtil.get(room);
     if (!roomObj) return;
@@ -218,11 +222,18 @@ listen('ENTER_WORD', (socket, payload) => {
     if (!player) return;
 
     if (correct !== undefined) {
-        publishRoomUpdate(roomObj);
+        const ids = roomObj.getActiveUsers();
+        const roomData = roomObj.getData();
+        broadcast(ids, SocketAction.UPDATE, roomData);
+
+        // Finishing the round disables guessing for every player, including those who did not submit.
+        if (roomData.status === RoundStatus.Finished) {
+            sendPlayerSnapshots(roomObj, ids);
+        }
     }
 
     // Keep the existing guess acknowledgment even when the player is ineligible to guess.
-    to(socket, 'PLAYER_UPDATE', { ...player, correct: correct ?? false });
+    sendToSocket(socket, SocketAction.PLAYER_UPDATE, { ...player, correct: correct ?? false });
 });
 
 const init = (server: Server): void => {

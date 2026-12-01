@@ -5,6 +5,7 @@ import Menu from './modules/Menu';
 import Game from './modules/Game';
 import { useSocketClient } from '@/hooks/useSocketClient.ts';
 import { useSocketClientEvent } from '@/hooks/useSocketClientEvent.ts';
+import { SocketAction } from '@xordle/common';
 
 const App = () => {
     const client = useSocketClient();
@@ -12,13 +13,13 @@ const App = () => {
 
     const sending = useRef(false);
 
-    useSocketClientEvent('CREATE', (room: string) => {
+    useSocketClientEvent(SocketAction.CREATE, (room: string) => {
         client.setRoom(room);
         dispatch({ type: 'viewJoin', payload: room });
         sending.current = false;
     });
 
-    useSocketClientEvent('VERIFY', (room: string) => {
+    useSocketClientEvent(SocketAction.VERIFY, (room: string) => {
         sending.current = false;
         if (!room) {
             dispatch({ type: 'viewMain' });
@@ -28,7 +29,7 @@ const App = () => {
         }
     });
 
-    useSocketClientEvent('RECONNECT', (success) => {
+    useSocketClientEvent(SocketAction.RECONNECT, (success) => {
         if (!success) dispatch({ type: 'viewMain' });
     });
 
@@ -38,14 +39,14 @@ const App = () => {
         switch (id) {
             case CONSTANTS.CREATE:
                 sending.current = true;
-                client.emit('CREATE');
+                client.emit(SocketAction.CREATE);
                 break;
             case CONSTANTS.JOIN:
                 dispatch({ type: 'viewCodeInput' });
                 break;
             case CONSTANTS.PLAY:
                 sending.current = true;
-                client.emit('VERIFY', { room: state.room });
+                client.emit(SocketAction.VERIFY, { room: state.room });
                 break;
             default:
                 console.log(id);
@@ -54,7 +55,7 @@ const App = () => {
     };
 
     const handleBack = () => {
-        client.emit('LEAVE');
+        client.emit(SocketAction.LEAVE);
         dispatch({ type: 'viewMain' });
     };
 

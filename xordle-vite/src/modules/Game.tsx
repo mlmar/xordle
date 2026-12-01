@@ -3,7 +3,7 @@ import './Game.css';
 import { useSocketClient } from '@/hooks/useSocketClient.ts';
 import { useSocketClientEvent } from '@/hooks/useSocketClientEvent.ts';
 import GameBoard from './GameBoard';
-import type { PlayerData, Settings, ServerUpdate, XordleRoomData } from '@xordle/common';
+import { SocketAction, type PlayerData, type Settings, type ServerUpdate, type XordleRoomData } from '@xordle/common';
 
 interface GameProps extends React.PropsWithChildren {
     room: string;
@@ -24,16 +24,21 @@ const Game = (props: GameProps) => {
 
     const isHost = gameData?.host === client.id;
 
-    useSocketClientEvent('JOIN UPDATE', (gameData: XordleRoomData) => {
-        setGameData(gameData);
-        if (gameData.status === 0) setCurrent([]);
-    });
+    // Room-only events also cover lobby changes and resets sent by older servers.
+    const handleRoomUpdate = (roomData: XordleRoomData) => {
+        setGameData(roomData);
 
-    useSocketClientEvent('PLAYER_UPDATE', (playerData: PlayerData) => {
+        if (roomData.status === 0) setCurrent([]);
+    };
+
+    useSocketClientEvent(SocketAction.JOIN, handleRoomUpdate);
+    useSocketClientEvent(SocketAction.UPDATE, handleRoomUpdate);
+
+    useSocketClientEvent(SocketAction.PLAYER_UPDATE, (playerData: PlayerData) => {
         setPlayerData(playerData);
     });
 
-    useSocketClientEvent('SERVER_UPDATE', (serverData: ServerUpdate) => {
+    useSocketClientEvent(SocketAction.SERVER_UPDATE, (serverData: ServerUpdate) => {
         setGameData(serverData.room);
         setPlayerData(serverData.player);
 
@@ -41,11 +46,11 @@ const Game = (props: GameProps) => {
         if (serverData.room.status === 0) setCurrent([]);
     });
 
-    useSocketClientEvent('SETTINGS_UPDATE', setSettings);
+    useSocketClientEvent(SocketAction.SETTINGS_UPDATE, setSettings);
 
     // Send JOIN after the listeners subscribe because the server replies with the initial state immediately.
     useEffect(() => {
-        client.emit('JOIN', { room });
+        client.emit(SocketAction.JOIN, { room });
     }, [client, room]);
 
     const handleShowSettingsClick = () => {
@@ -69,7 +74,7 @@ const Game = (props: GameProps) => {
                                     id={setting}
                                     onChange={(event) => {
                                         const newSettings = { ...settings, [event.target.id]: event.target.checked };
-                                        client.emit('SETTINGS_UPDATE', { settings: newSettings });
+                                        client.emit(SocketAction.SETTINGS_UPDATE, { settings: newSettings });
                                     }}
                                 />
                                 <label className='flex flex-middle' htmlFor={setting}>
@@ -83,11 +88,11 @@ const Game = (props: GameProps) => {
     };
 
     const handleStartClick = () => {
-        client.emit('START');
+        client.emit(SocketAction.START);
     };
 
     const handleRestartClick = () => {
-        client.emit('END');
+        client.emit(SocketAction.END);
     };
 
     // Handle key event
@@ -95,7 +100,7 @@ const Game = (props: GameProps) => {
         if (letter === 'ENTER') {
             // Submit and clear word
             if (current.length === 5) {
-                client.emit('ENTER_WORD', { current });
+                client.emit(SocketAction.ENTER_WORD, { current });
             }
             setCurrent([]);
         } else if (letter) {
