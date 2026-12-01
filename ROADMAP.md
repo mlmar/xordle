@@ -28,13 +28,17 @@ To pick up work, jump to the relevant item and open its plan or PR when linked. 
 
 Give the server one place to decide when a round starts, accepts guesses, and finishes. Track room membership separately from eligibility to guess. Cover joining after a reset, an untimed round where everyone runs out of guesses, and Chain drawing the same answer twice. [Current round rules](xordle-express/src/util/XordleRoom.ts)
 
-**Planned**
+See the [implementation plan](docs/plans/round-lifecycle.md) and [PR #2](https://github.com/mlmar/xordle/pull/2).
+
+**Done**
 
 ### Typed WebSocket messages
 
-Define commands, guess outcomes, and a per-player snapshot in the shared workspace. Validate incoming commands at the WebSocket boundary. Use the same snapshot on join, reconnect, and updates, with the answer and other players’ boards hidden until the reveal.
+Define commands, guess outcomes, and a per-player snapshot in the shared workspace. Validate incoming commands at the WebSocket boundary. Use the same snapshot on join, reconnect, and updates. Reveal the answer when the round finishes and keep each board private until post-round comparison.
 
-**Planned.** Requires [round lifecycle](#round-lifecycle-and-regression-tests).
+See the [implementation plan](docs/plans/typed-websocket-messages.md) and [PR #3](https://github.com/mlmar/xordle/pull/3).
+
+**Done.** Requires [round lifecycle](#round-lifecycle-and-regression-tests).
 
 ### Stable seats and secure rejoining
 
@@ -100,9 +104,9 @@ Explore a shared link that lets friends play the same word at different times an
 
    Lead the plan with a concrete scenario, such as a player refreshing mid-round. Explain the agreed behavior, who owns it in the code, and how to verify it. Put rationale next to the decision it explains.
 
-2. **Deliver every change through a PR.** A PR may cover several items when they form one coherent change. Use `$review-workflow` and `$pr-description` for review and the PR body.
+2. **Deliver every change through a PR.** A PR may cover several items when they form one coherent change. A fresh-context subagent or separate agent runs `$review-workflow` for every PR. Give the reviewer the plan, acceptance checks, base ref, and diff. Send material fixes back for independent verification.
 
-   Lead with the outcome, link the related roadmap entries and plans, and describe what was reused, what was added, and which checks ran. Tie checks and follow-ups to the relevant item when a PR covers several.
+   Use `$pr-description` with the independent findings and the checks that ran. Lead with the outcome, link the related roadmap entries and plans, and describe what was reused and what was added. Tie checks and follow-ups to the relevant item when a PR covers several.
 
 3. **Leave a clear place to resume.** Give the next developer, agent, or subagent the item, plan, branch or PR, and next unchecked acceptance criterion.
 

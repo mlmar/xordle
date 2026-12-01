@@ -1,44 +1,27 @@
 import { useState } from 'react';
 import './Game.css';
 import { useSocketClient } from '@/hooks/useSocketClient.ts';
-import { useSocketClientEvent } from '@/hooks/useSocketClientEvent.ts';
 import GameBoard from './GameBoard';
-import type { PlayerData, Settings, ServerUpdate, XordleRoomData } from '@xordle/common';
+import { RoundStatus, Setting, SocketAction, type RoomSnapshot } from '@xordle/common';
 
 interface GameProps extends React.PropsWithChildren {
-    room: string;
+    snapshot: RoomSnapshot;
+    resetCount: number;
 }
 
-/**
- * Game component which subscribes to room events and controls state for current game
- */
-const Game = (props: GameProps) => {
-    const { room, children } = props;
+// Render room state from the latest snapshot and keep unsubmitted letters local.
+const Game = ({ snapshot, resetCount, children }: GameProps) => {
+    const { room: gameData, player: playerData, settings } = snapshot;
 
     const client = useSocketClient();
-    const [gameData, setGameData] = useState<XordleRoomData | null>(null);
-    const [playerData, setPlayerData] = useState<PlayerData | null>(null);
-    const [current, setCurrent] = useState<string[]>([]);
-    const [showSettings, setShowSettings] = useState<boolean>(false);
-    const [settings, setSettings] = useState<Settings | null>(null);
+    const [draft, setDraft] = useState<{ resetCount: number; letters: string[] }>({ resetCount, letters: [] });
+    const [showSettings, setShowSettings] = useState(false);
+    const isLobby = gameData.status === RoundStatus.Lobby;
 
-    const isHost = gameData?.host === client.id;
-
-    useSocketClientEvent('JOIN UPDATE', (gameData: XordleRoomData) => {
-        setGameData(gameData);
-        if (gameData.status === 0) setCurrent([]);
-    });
-
-    useSocketClientEvent('PLAYER_UPDATE', (playerData: PlayerData) => {
-        setPlayerData(playerData);
-    });
-
-    useSocketClientEvent('SERVER_UPDATE', (serverData: ServerUpdate) => {
-        setGameData(serverData.room);
-        setPlayerData(serverData.player);
-    });
-
-    useSocketClientEvent('SETTINGS_UPDATE', setSettings);
+    // Clear unsubmitted letters even when a reset and the next start render together.
+    if (draft.resetCount !== resetCount) {
+        setDraft({ resetCount, letters: [] });
+    }
 
     const handleShowSettingsClick = () => {
         setShowSettings((prev) => !prev);
@@ -50,129 +33,124 @@ const Game = (props: GameProps) => {
                 <button className='back-btn' onClick={handleShowSettingsClick}>
                     BACK
                 </button>
-                {settings &&
-                    Object.keys(settings).map((setting) => {
-                        return (
-                            <div className='flex flex-middle' key={setting}>
-                                <input
-                                    type='checkbox'
-                                    className='flex'
-                                    checked={settings[setting]}
-                                    id={setting}
-                                    onChange={(event) => {
-                                        const newSettings = { ...settings, [event.target.id]: event.target.checked };
-                                        client.emit('SETTINGS_UPDATE', { settings: newSettings });
-                                    }}
-                                />
-                                <label className='flex flex-middle' htmlFor={setting}>
-                                    {setting}
-                                </label>
-                            </div>
-                        );
-                    })}
+                {Object.values(Setting).map((setting) => {
+                    return (
+                        <div className='flex flex-middle' key={setting}>
+                            <input
+                                type='checkbox'
+                                className='flex'
+                                checked={settings[setting]}
+                                id={setting}
+                                onChange={(event) => {
+                                    client.emit({
+                                        action: SocketAction.SETTINGS_UPDATE,
+                                        payload: { settings: { [setting]: event.target.checked } },
+                                    });
+                                }}
+                            />
+                            <label className='flex flex-middle' htmlFor={setting}>
+                                {setting}
+                            </label>
+                        </div>
+                    );
+                })}
             </div>
         );
     };
 
     const handleStartClick = () => {
-        client.emit('START');
+        client.emit({ action: SocketAction.START });
     };
 
     const handleRestartClick = () => {
-        client.emit('END');
+        client.emit({ action: SocketAction.END });
     };
 
-    // Handle key event
+    // Keep draft editing local. Only a complete row is sent to the server.
     const handleKeyPress = (letter: string | null) => {
         if (letter === 'ENTER') {
-            // Submit and clear word
-            if (current.length === 5) {
-                client.emit('ENTER_WORD', { current });
+            if (draft.letters.length === 5) {
+                client.emit({ action: SocketAction.ENTER_WORD, payload: { current: draft.letters } });
             }
-            setCurrent([]);
-        } else if (letter) {
-            // Append letter to current word
-            setCurrent((prev) => {
-                const res = prev.length < 5 ? [...prev, letter] : prev;
-                return res;
-            });
-        } else {
-            // Backspace
-            // Remove last letter form word
-            setCurrent((prev) => {
-                if (prev.length === 0) return [];
-                const res = [...prev];
-                res.pop();
-                return res;
-            });
+
+            setDraft({ resetCount, letters: [] });
+            return;
         }
+
+        if (letter) {
+            setDraft((prev) => {
+                if (prev.letters.length === 5) return prev;
+
+                return { ...prev, letters: [...prev.letters, letter] };
+            });
+            return;
+        }
+
+        setDraft((prev) => ({ ...prev, letters: prev.letters.slice(0, -1) }));
     };
 
     return (
-        gameData &&
-        settings && (
-            <div className='flex-col flex-fill game'>
-                {gameData.status === 0 && !showSettings && children}
+        <div className='flex-col flex-fill game'>
+            {isLobby && !showSettings && children}
 
-                {gameData.status === 2 && (
-                    <div className='flex-col flex-fill game-end'>
-                        <label className='game-end-word underline'> {gameData.word} </label>
-                        {gameData.winOrder.map(({ name, attempts }, i) => {
-                            const tryStr = attempts > 0 ? 'TRIES' : 'TRY';
-                            return i < 4 ? (
-                                <label className='game-end-word' key={i + name}>
-                                    #{i + 1} - {name} ({attempts} {tryStr})
-                                </label>
-                            ) : null;
-                        })}
-                        <button className={!isHost ? 'hidden' : ''} onClick={handleRestartClick}>
-                            RESTART
-                        </button>
-                    </div>
-                )}
+            {gameData.status === RoundStatus.Finished && (
+                <div className='flex-col flex-fill game-end'>
+                    <label className='game-end-word underline'> {gameData.word} </label>
+                    {gameData.winOrder.map(({ name, attempts }, i) => {
+                        const tryStr = attempts > 0 ? 'TRIES' : 'TRY';
+                        return i < 4 ? (
+                            <label className='game-end-word' key={i + name}>
+                                #{i + 1} - {name} ({attempts} {tryStr})
+                            </label>
+                        ) : null;
+                    })}
+                    <button className={!gameData.isHost ? 'hidden' : ''} onClick={handleRestartClick}>
+                        RESTART
+                    </button>
+                </div>
+            )}
 
-                {gameData.status > 0 && (
-                    <GameBoard
-                        keys={playerData?.keys}
-                        history={playerData?.history}
-                        current={current}
-                        onKeyPress={handleKeyPress}
-                        inProgress={playerData?.inProgress ?? false}
-                        timeRemaining={playerData?.timeRemaining ?? 0}
-                        showTimeRemaining={settings?.['GUESS TIMER']}
-                        keyboardDisabled={!playerData?.inProgress}
-                        room={room}
-                        message={
-                            (settings?.['GAME TIMER'] ? '[' + gameData.timeRemaining + '] ' : '') + gameData.message
-                        }
-                    />
-                )}
+            {!isLobby && (
+                <GameBoard
+                    keys={playerData.keys}
+                    history={playerData.history}
+                    current={draft.letters}
+                    onKeyPress={handleKeyPress}
+                    inProgress={playerData.inProgress}
+                    timeRemaining={playerData.timeRemaining}
+                    showTimeRemaining={settings[Setting.GUESS_TIMER]}
+                    keyboardDisabled={!playerData.inProgress}
+                    room={gameData.id}
+                    message={
+                        (settings[Setting.GAME_TIMER] ? '[' + gameData.timeRemaining + '] ' : '') + gameData.message
+                    }
+                />
+            )}
 
-                {gameData.status === 0 && (
-                    <div className='flex-col flex-fill game-lobby'>
-                        <button
-                            className='settings-btn flex floating-purple-text float-right'
-                            onClick={handleShowSettingsClick}
-                        >
-                            SETTINGS
-                        </button>
-                        <label className='flex room-code'> {gameData.id} </label>
-                        {!showSettings ? (
-                            <>
-                                <p className='flex-col flex-fill'>
-                                    {gameData.playerCount} PLAYER{gameData.playerCount > 1 ? 'S' : ''}
-                                </p>
-                                <button className='start-btn' onClick={handleStartClick}>
-                                    {isHost ? 'START' : 'WAITING FOR HOST'}
-                                </button>
-                            </>
-                        ) : (
-                            getSettingsPanel()
-                        )}
-                    </div>
-                )}
-            </div>
-        )
+            {isLobby && (
+                <div className='flex-col flex-fill game-lobby'>
+                    <button
+                        className='settings-btn flex floating-purple-text float-right'
+                        onClick={handleShowSettingsClick}
+                    >
+                        SETTINGS
+                    </button>
+                    <label className='flex room-code'> {gameData.id} </label>
+                    {!showSettings ? (
+                        <>
+                            <p className='flex-col flex-fill'>
+                                {gameData.playerCount} PLAYER{gameData.playerCount > 1 ? 'S' : ''}
+                            </p>
+                            <button className='start-btn' onClick={handleStartClick}>
+                                {gameData.isHost ? 'START' : 'WAITING FOR HOST'}
+                            </button>
+                        </>
+                    ) : (
+                        getSettingsPanel()
+                    )}
+                </div>
+            )}
+        </div>
     );
 };
 

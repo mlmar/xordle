@@ -1,106 +1,71 @@
+import { SocketAction, type ClientCommand, type ServerEvent, type ServerEventPayloads } from '@xordle/common';
 import { SOCKET_URL } from './SystemUtil';
 
-type ActionCallback = (payload: any) => void;
+type ServerAction = keyof ServerEventPayloads;
+type ActionCallback<Action extends ServerAction> = (payload: ServerEventPayloads[Action]) => void;
 
 export class SocketClient {
-    id: string | null = null;
-    name: string | null = null;
-    room: string | null = null;
-
     private ws: WebSocket | null = null;
-    private listeners = new Map<string, ActionCallback[]>();
-
-    private handleSetId = (id: string) => {
-        this.id = id;
-        const previousID = localStorage.getItem('xordle_id');
-        if (previousID) {
-            console.log('Reconnecting...');
-            this.emit('RECONNECT', { previousID });
-        }
-        const previousName = localStorage.getItem('xordle_name');
-        if (previousName) {
-            this.setName(previousName);
-        }
-        localStorage.setItem('xordle_id', id);
-        console.log('Socket initialized');
+    private readonly listeners: { [Action in ServerAction]: Set<ActionCallback<Action>> } = {
+        [SocketAction.SET_ID]: new Set(),
+        [SocketAction.ROOM_SNAPSHOT]: new Set(),
+        [SocketAction.ROOM_ENTRY_FAILED]: new Set(),
+        [SocketAction.GUESS_RESULT]: new Set(),
     };
 
-    listen(action: string, func: ActionCallback): void {
-        const actions = action.split(' ');
-        actions.forEach((a) => {
-            a = a.trim();
-            if (!this.listeners.has(a)) {
-                this.listeners.set(a, []);
-            }
-            this.listeners.get(a)!.push(func);
-        });
+    listen<Action extends ServerAction>(action: Action, callback: ActionCallback<Action>): void {
+        this.listeners[action].add(callback);
     }
 
-    removeListener(action: string, func: ActionCallback): void {
-        const actions = action.split(' ');
-        actions.forEach((a) => {
-            a = a.trim();
-            let functions = this.listeners.get(a);
-            if (functions?.length) {
-                functions = functions.filter((listenerFunc) => listenerFunc !== func);
-                if (functions.length === 0) {
-                    this.listeners.delete(a);
-                } else {
-                    this.listeners.set(a, functions);
-                }
-            }
-        });
+    removeListener<Action extends ServerAction>(action: Action, callback: ActionCallback<Action>): void {
+        this.listeners[action].delete(callback);
     }
 
-    emit<T>(action: string, payload?: T): void {
-        if (this.ws) {
-            this.ws.send(JSON.stringify({ action, payload }));
-        } else {
-            console.warn('No client found');
-        }
+    emit(command: ClientCommand): boolean {
+        if (this.ws?.readyState !== WebSocket.OPEN) return false;
+
+        this.ws.send(JSON.stringify(command));
+        return true;
     }
 
-    setName(val: string): void {
-        localStorage.setItem('xordle_name', val);
-        this.emit('SET_NAME', { name: val });
+    setName(name: string): void {
+        localStorage.setItem('xordle_name', name);
+        this.emit({ action: SocketAction.SET_NAME, payload: { name } });
     }
 
-    setRoom(val: string | null): void {
-        this.room = val;
+    private notify<Action extends ServerAction>(action: Action, payload: ServerEventPayloads[Action]): void {
+        if (!Object.hasOwn(this.listeners, action)) return;
+
+        this.listeners[action].forEach((callback) => callback(payload));
     }
 
     init(): void {
-        if (this.ws) {
-            console.warn('Client already initialized. Removing existing client...');
-            this.ws.close();
-        }
+        this.ws?.close();
 
-        this.removeListener('SET_ID', this.handleSetId);
-        this.listen('SET_ID', this.handleSetId);
+        const socket = new WebSocket(SOCKET_URL);
+        this.ws = socket;
 
-        this.ws = new WebSocket(SOCKET_URL);
+        // Ignore frames from a connection that has been replaced during initialization.
+        socket.addEventListener('message', ({ data }) => {
+            if (this.ws !== socket) return;
 
-        this.ws.addEventListener('message', (event) => {
-            const { data } = event;
-            const { action, payload } = JSON.parse(data);
-            if (this.listeners.has(action)) {
-                if (import.meta.env.DEV) {
-                    console.log('Message from server:', { action, payload });
-                }
-                this.listeners.get(action)!.forEach((func) => func(payload));
+            let event: ServerEvent;
+            try {
+                // The server publishes the shared event contract from the same release.
+                event = JSON.parse(data);
+            } catch {
+                return;
             }
-        });
 
-        this.ws.addEventListener('close', () => {
-            console.warn('Client closed.');
+            if (typeof event?.action === 'string') {
+                this.notify(event.action, event.payload);
+            }
         });
     }
 
     destroy(): void {
-        if (this.ws) {
-            this.ws.close();
-            this.ws = null;
-            this.listeners.forEach((_value, key) => this.listeners.delete(key));
-        }
+        this.ws?.close();
+        this.ws = null;
+        Object.values(this.listeners).forEach((listeners) => listeners.clear());
     }
 }

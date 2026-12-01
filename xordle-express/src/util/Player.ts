@@ -1,5 +1,5 @@
 import * as WordUtil from './WordUtil';
-import type { LetterData, PlayerData } from '@xordle/common';
+import type { GuessResult, LetterData, PlayerData } from '@xordle/common';
 
 const TIME_LIMIT = 31;
 
@@ -94,15 +94,16 @@ class Player {
         return this.historySet.has(currentWordString);
     }
 
-    enterWord(currentWord: string[], correctWord: string): boolean {
+    // Validate before touching attempts, then record the accepted row and update eligibility.
+    enterWord(currentWord: string[], correctWord: string): GuessResult {
         const currentWordString = currentWord.join('');
-        const found = WordUtil.findWord(currentWordString);
 
-        if (currentWord.length < 5 || !found) {
-            console.log('Invalid word', currentWord);
-            return false;
-        } else if (this.currentIsInHistory(currentWordString)) {
-            return false;
+        if (currentWord.length !== 5 || !WordUtil.findWord(currentWordString)) {
+            return { kind: 'rejected', reason: 'unknown-word' };
+        }
+
+        if (this.currentIsInHistory(currentWordString)) {
+            return { kind: 'rejected', reason: 'duplicate' };
         }
 
         this.attempts++;
@@ -122,7 +123,7 @@ class Player {
         this.inProgress = currentWordString !== correctWord;
         this.resetCountdown();
 
-        return !this.inProgress;
+        return { kind: 'accepted', correct: !this.inProgress };
     }
 
     clean(val: string[]): string[] | undefined {
