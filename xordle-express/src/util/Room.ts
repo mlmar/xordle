@@ -6,6 +6,7 @@ const generateName = (users: Set<string>, name?: string): string =>
 
 export type { RoomData };
 
+// These numeric values are sent to clients in room updates.
 export enum RoundStatus {
     Lobby = 0,
     Active = 1,
@@ -72,6 +73,7 @@ class Room {
     }
 
     addUser(user: string, name?: string): void {
+        // A repeat JOIN should keep the connected player's board and name.
         if (this.players.has(user)) return;
 
         this.users.add(user);
@@ -91,6 +93,7 @@ class Room {
         const player = this.players.get(user);
         if (!player) return this.users;
 
+        // Keep the player available for rejoining with the same board.
         this.users.delete(user);
         this.inactivePlayers.set(user, player);
         this.players.delete(user);

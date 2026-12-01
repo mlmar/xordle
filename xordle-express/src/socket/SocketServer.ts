@@ -40,8 +40,10 @@ const to = (socket: AppSocket | undefined, action: string, payload: unknown): vo
     socket.send(message);
 };
 
+// Each recipient gets the shared room state and their own board.
 const sendRoomUpdate = (room: XordleRoom, ids = room.getActiveUsers()): void => {
     const roomData = room.getData();
+
     ids.forEach((id) => {
         to(CLIENTS.get(id), 'SERVER_UPDATE', {
             player: room.getPlayerData(id),
@@ -89,14 +91,18 @@ const handleClose = (socket: AppSocket): void => {
 const handleJoin = (socket: AppSocket, payload: { room: string }): boolean => {
     const { room } = payload;
     const roomObj = roomUtil.get(room);
+
     if (!roomObj) {
         console.log('STATUS: Room', `[${room}]`, 'does not exist');
         return false;
     }
+
     socket.room = room;
     roomObj.addUser(socket.id, socket.name);
     roomUtil.print();
     console.log('STATUS: Client', `[${socket.id}]`, 'joined room', `[${payload.room}]`);
+
+    // Send the joining player a board immediately, including in rooms with no running timer.
     to(socket, 'SETTINGS_UPDATE', roomObj.getSettings());
     broadcast([...roomObj.getActiveUsers()], 'JOIN', roomObj.getData());
     sendRoomUpdate(roomObj, [socket.id]);
@@ -109,6 +115,8 @@ const handleLeave = (socket: AppSocket): void => {
     if (!roomObj?.users.has(id)) return;
 
     const users = roomObj.removeUser(id);
+
+    // Clear membership so closing after an explicit LEAVE does not remove the player again.
     socket.room = '';
 
     if (users.size === 0) {
@@ -168,6 +176,7 @@ listen('START', (socket) => {
     const roomObj = roomUtil.get(room);
     if (!roomObj || socket.id !== roomObj.host || !roomObj.start()) return;
 
+    // Send after the countdown changes so the last tick delivers the reveal.
     roomObj.startInterval(() => {
         roomObj.decrementCountdown();
         sendRoomUpdate(roomObj);
@@ -182,6 +191,7 @@ listen('END', (socket) => {
     const roomObj = roomUtil.get(room);
     if (!roomObj || socket.id !== roomObj.host || !roomObj.end()) return;
 
+    // Reset stops the timer, so send the cleared boards immediately.
     publishRoomUpdate(roomObj);
 });
 
@@ -204,12 +214,14 @@ listen('ENTER_WORD', (socket, payload) => {
 
     const correct = roomObj.enterWord(socket.id, payload.current);
     const player = roomObj.getPlayerData(socket.id);
+
     if (!player) return;
 
     if (correct !== undefined) {
         publishRoomUpdate(roomObj);
     }
 
+    // Keep the existing guess acknowledgment even when the player is ineligible to guess.
     to(socket, 'PLAYER_UPDATE', { ...player, correct: correct ?? false });
 });
 

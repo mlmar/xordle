@@ -9,6 +9,7 @@ const guess = (room: XordleRoom, id: string, word: string) => room.enterWord(id,
 test('a guest joining after reset waits for the next start', (t) => {
     t.mock.method(Math, 'random', () => 0);
     const room = new XordleRoom('room', 'host');
+
     room.start();
     room.end();
     room.addUser('guest');
@@ -56,7 +57,9 @@ test('exhaustion retains winners in a race that continues after the first solve'
     });
     room.start();
 
-    assert.equal(guess(room, 'host', 'ABACK'), true);
+    const solved = guess(room, 'host', 'ABACK');
+
+    assert.equal(solved, true);
     assert.equal(room.getData().status, 1);
     assert.equal(guess(room, 'host', 'CRANE'), undefined);
 
@@ -81,6 +84,7 @@ test('the first winner ends the round and a late joiner waits for a reset', (t) 
     assert.equal(room.getData().word, 'ABACK');
     assert.equal(room.interval, null);
     assert.equal(room.start(), false);
+
     assert.equal(room.getPlayerData('guest')?.inProgress, false);
     assert.equal(room.getPlayerData('late')?.inProgress, false);
     assert.equal(guess(room, 'guest', 'ABACK'), undefined);
@@ -104,8 +108,11 @@ test('invalid and duplicate guesses leave a player eligible and use no attempts'
     room.start();
     guess(room, 'host', 'CRANE');
 
-    assert.equal(guess(room, 'host', 'CRANE'), false);
-    assert.equal(guess(room, 'host', 'A'), false);
+    const duplicate = guess(room, 'host', 'CRANE');
+    const invalid = guess(room, 'host', 'A');
+
+    assert.equal(duplicate, false);
+    assert.equal(invalid, false);
     assert.equal(room.getPlayerData('host')?.attempts, 1);
     assert.equal(room.getPlayerData('host')?.inProgress, true);
 });
@@ -116,6 +123,7 @@ test('a new player can join an active round while returning players keep their s
     room.addUser('second');
     room.setSettings('host', { 'STOP AT FIRST WINNER': false, 'SIX ATTEMPTS': true });
     room.start();
+
     room.addUser('late');
     guess(room, 'host', 'ABACK');
     MISSES.forEach((word) => guess(room, 'second', word));
@@ -123,19 +131,22 @@ test('a new player can join an active round while returning players keep their s
     assert.equal(room.getPlayerData('late')?.inProgress, true);
     assert.equal(room.getData().status, 1);
 
+    // Repeating removal must preserve the solved player's saved board for reconnect.
     room.removeUser('host');
     room.removeUser('host');
     room.refreshUser('host', 'returned');
     room.addUser('returned');
+
     room.removeUser('second');
     room.refreshUser('second', 'second-returned');
     room.addUser('second-returned');
 
     assert.equal(room.getPlayerData('returned')?.inProgress, false);
     assert.equal(room.getPlayerData('returned')?.history.length, 1);
+    assert.equal(room.getData().winOrder[0]?.id, 'returned');
+
     assert.equal(room.getPlayerData('second-returned')?.inProgress, false);
     assert.equal(room.getPlayerData('second-returned')?.attempts, 6);
-    assert.equal(room.getData().winOrder[0]?.id, 'returned');
 });
 
 test('departure finishes the round when the remaining player already solved', (t) => {
@@ -155,12 +166,15 @@ test('departure finishes the round when the remaining player already solved', (t
 
 test('an empty active room can pause and resume a returning player’s board', (t) => {
     t.mock.method(Math, 'random', () => 0);
+
+    // Model the room registry's pending expiry so rejoining can cancel it without waiting.
     let hasExpiry = false;
     const room = new XordleRoom('room', 'host', 'HOST', () => {
         const clearedExpiry = hasExpiry;
         hasExpiry = false;
         return clearedExpiry;
     });
+
     room.start();
     guess(room, 'host', 'CRANE');
     const activeTime = room.getData().timeRemaining;
@@ -179,6 +193,7 @@ test('an empty active room can pause and resume a returning player’s board', (
 
     assert.equal(room.getData().host, 'returned');
     assert.equal(room.getData().timeRemaining, activeTime - 1);
+
     assert.equal(room.getPlayerData('returned')?.attempts, 1);
     assert.equal(room.getPlayerData('returned')?.inProgress, true);
 });
@@ -191,6 +206,7 @@ test('countdown expiry reveals the answer and stops the interval', (t) => {
     room.startInterval(() => room.decrementCountdown(), 1000);
     const duration = room.getData().timeRemaining;
 
+    // Advance the clock directly so the test can reach expiry without waiting for the timer.
     for (let tick = 0; tick < duration; tick++) {
         room.decrementCountdown();
     }
@@ -203,6 +219,7 @@ test('countdown expiry reveals the answer and stops the interval', (t) => {
 });
 
 test('Chain excludes a repeated draw and counts the opening clue once', (t) => {
+    // The fixed draw would choose ABACK again if the previous answer remained eligible.
     t.mock.method(Math, 'random', () => 0);
     const room = new XordleRoom('room', 'host');
     room.addUser('guest');
@@ -211,6 +228,7 @@ test('Chain excludes a repeated draw and counts the opening clue once', (t) => {
     guess(room, 'host', 'ABACK');
     room.end();
 
+    // Repeated commands around the rematch must preserve the opening clue.
     assert.equal(room.end(), false);
     assert.equal(room.start(), true);
     assert.equal(room.start(), false);
@@ -220,12 +238,15 @@ test('Chain excludes a repeated draw and counts the opening clue once', (t) => {
 
     for (const id of ['host', 'guest']) {
         const player = room.getPlayerData(id);
+        const boardWords = player?.history.map((row) => row.map(({ letter }) => letter).join(''));
+
         assert.equal(player?.inProgress, true);
         assert.equal(player?.attempts, 1);
-        assert.deepEqual(player?.history.map((row) => row.map(({ letter }) => letter).join('')), ['ABACK']);
+        assert.deepEqual(boardWords, ['ABACK']);
     }
 
     const nextAnswer = room.word;
+
     assert.notEqual(nextAnswer, 'ABACK');
     assert.equal(guess(room, 'host', nextAnswer), true);
     assert.equal(room.getData().word, nextAnswer);

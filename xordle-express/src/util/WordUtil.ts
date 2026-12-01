@@ -16,6 +16,7 @@ possible = possible.map((w) => w.replace('\r', ''));
 console.log('Loaded', possible.length, 'answers');
 
 export const getRandomWord = (excludedWord?: string): string => {
+    // In Chain, the previous answer becomes the opening guess against a different answer.
     const excludedAnswer = excludedWord?.toLowerCase();
     const choices = excludedAnswer ? answers.filter((answer) => answer !== excludedAnswer) : answers;
     return choices[Math.floor(Math.random() * choices.length)].toUpperCase();

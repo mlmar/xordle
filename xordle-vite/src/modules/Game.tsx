@@ -36,12 +36,14 @@ const Game = (props: GameProps) => {
     useSocketClientEvent('SERVER_UPDATE', (serverData: ServerUpdate) => {
         setGameData(serverData.room);
         setPlayerData(serverData.player);
+
+        // A round reset clears any letters the player had yet to submit.
         if (serverData.room.status === 0) setCurrent([]);
     });
 
     useSocketClientEvent('SETTINGS_UPDATE', setSettings);
 
-    // The server sends the initial state as soon as it receives JOIN.
+    // Send JOIN after the listeners subscribe because the server replies with the initial state immediately.
     useEffect(() => {
         client.emit('JOIN', { room });
     }, [client, room]);

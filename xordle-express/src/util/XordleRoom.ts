@@ -33,6 +33,7 @@ class XordleRoom extends Room {
     countdown: number;
     maxAttempts: number;
     settings: Settings;
+
     // A participant keeps the same Player object even if their connection ID changes.
     private readonly roundPlayers = new Set<Player>();
 
@@ -77,9 +78,12 @@ class XordleRoom extends Room {
 
     addUser(user: string, name?: string): void {
         super.addUser(user, name);
+
         if (this.status !== RoundStatus.Active) return;
 
+        // Only new participants need a board initialized. Returning players keep their eligibility.
         const player = this.players.get(user);
+
         if (player && !this.roundPlayers.has(player)) {
             this.startPlayer(player);
         }
@@ -89,6 +93,8 @@ class XordleRoom extends Room {
 
     removeUser(user: string): Set<string> {
         const users = super.removeUser(user);
+
+        // The departing player may have been the last connected player eligible to guess.
         this.finishIfNobodyCanGuess();
         return users;
     }
@@ -103,6 +109,7 @@ class XordleRoom extends Room {
 
     enterWord(id: string, currentWord: string[]): boolean | undefined {
         const player = this.players.get(id);
+
         if (this.status !== RoundStatus.Active || !player?.inProgress) {
             return;
         }
@@ -119,11 +126,14 @@ class XordleRoom extends Room {
                 name: player.getName(),
                 attempts: player.getAttempts(),
             });
+
+            // With fewest-attempts ranking, a later solve can take first place.
             let rank = this.winOrder.length;
             if (this.settings[SETTINGS_IDS.WIN_BY_LEAST_ATTEMPTS]) {
                 this.winOrder = this.winOrder.sort((a, b) => a.attempts - b.attempts);
                 rank = this.winOrder.findIndex((p) => p.id === id) + 1;
             }
+
             this.message = '#' + rank + ' - ' + player.getName();
         } else if (this.settings[SETTINGS_IDS.SIX_ATTEMPTS] && player.getAttempts() >= this.maxAttempts) {
             player.setInProgress(false);
@@ -141,12 +151,14 @@ class XordleRoom extends Room {
     decrementCountdown(): void {
         if (this.status !== RoundStatus.Active || this.paused) return;
 
+        // The guess timer expires each player's oldest clue. The game timer ends the round.
         if (this.settings[SETTINGS_IDS.GUESS_TIMER]) {
             this.players.forEach((player) => player.setCountdown((countdown) => countdown - 1));
         }
 
         if (this.settings[SETTINGS_IDS.GAME_TIMER]) {
             this.countdown--;
+
             if (this.countdown === 0) {
                 this.finish();
             }
@@ -165,6 +177,7 @@ class XordleRoom extends Room {
         // Only players present at the start receive the previous answer as a Chain clue.
         this.players.forEach((player) => {
             this.startPlayer(player);
+
             if (openingWord) {
                 player.enterWord(openingWord.split(''), this.word);
             }
@@ -177,11 +190,13 @@ class XordleRoom extends Room {
     end(): boolean {
         if (this.status === RoundStatus.Lobby) return false;
 
+        // Reset disconnected boards too so returning players start the next round fresh.
         this.stopInterval();
         this.players.forEach((player) => player.reset());
         this.inactivePlayers.forEach((player) => player.reset());
         this.roundPlayers.clear();
 
+        // Save the outgoing answer for the next Chain round.
         this.prevWord = this.word;
         this.word = '';
         this.status = RoundStatus.Lobby;
@@ -202,6 +217,7 @@ class XordleRoom extends Room {
         if (this.status !== RoundStatus.Active || !this.players.size) return;
 
         const canGuess = Array.from(this.players.values()).some((player) => player.inProgress);
+
         if (!canGuess) {
             this.finish();
         }
@@ -209,6 +225,7 @@ class XordleRoom extends Room {
 
     private finish(): void {
         this.status = RoundStatus.Finished;
+
         // Revoke eligibility for disconnected participants as well as connected ones.
         this.roundPlayers.forEach((player) => player.setInProgress(false));
         this.stopInterval();
