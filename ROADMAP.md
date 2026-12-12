@@ -44,6 +44,8 @@ See the [implementation plan](docs/plans/typed-websocket-messages.md) and [PR #3
 
 Use a first-party session cookie so a player who refreshes during a round can return to the same seat, board, and score while the room exists. Decide what happens when another tab connects or someone new arrives mid-round. [Current reconnect handler](xordle-express/src/socket/SocketServer.ts)
 
+See the [implementation plan](docs/plans/stable-seats.md).
+
 **Planned.** Requires [typed WebSocket messages](#typed-websocket-messages).
 
 ### Server-owned deadlines
