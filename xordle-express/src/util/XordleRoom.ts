@@ -3,7 +3,14 @@ import Room, { RoundStatus } from './Room';
 import Countdown from './Countdown';
 import type Player from './Player';
 import * as WordUtil from './WordUtil';
-import { Setting, type GuessResult, type Settings, type WinEntry, type XordleRoomData } from '@xordle/common';
+import {
+    Setting,
+    type GuessResult,
+    type LetterData,
+    type Settings,
+    type WinEntry,
+    type XordleRoomData,
+} from '@xordle/common';
 
 const SETTINGS: Settings = {
     [Setting.STOP_AT_FIRST_WINNER]: true,
@@ -17,6 +24,31 @@ const SETTINGS: Settings = {
 const ROUND_DURATION_MS = 120_000;
 const MAX_ATTEMPTS = 6;
 
+type RoundFinishReason = 'first-solve' | 'time-limit' | 'no-eligible-players';
+type PlayerOutcome = 'solved' | 'exhausted' | 'unfinished';
+
+interface Participation {
+    outcome: PlayerOutcome;
+    solveTimeMs: number | null;
+}
+
+interface FinishedPlayer {
+    readonly seatId: string;
+    readonly name: string;
+    readonly outcome: PlayerOutcome;
+    readonly solveTimeMs: number | null;
+    readonly attempts: number;
+    readonly board: readonly (readonly Readonly<LetterData>[])[];
+}
+
+interface FinishedRound {
+    readonly roundNumber: number;
+    readonly answer: string;
+    readonly reason: RoundFinishReason;
+    readonly solvedSeatIds: readonly string[];
+    readonly players: readonly FinishedPlayer[];
+}
+
 class XordleRoom extends Room {
     prevWord = '';
     word = '';
@@ -25,7 +57,13 @@ class XordleRoom extends Room {
     settings: Settings = { ...SETTINGS };
 
     // Participants remain part of the round even if their sockets disconnect.
-    private readonly roundPlayers = new Set<Player>();
+    private readonly roundPlayers = new Map<Player, Participation>();
+    private completedRound: FinishedRound | undefined;
+    private roundNumber = 0;
+
+    // Elapsed play time is tracked in untimed rounds too. Only a room-wide pause stops it.
+    private activeSince: number | undefined;
+    private activeElapsedMs = 0;
     private readonly gameClock = new Countdown(ROUND_DURATION_MS);
     private deadlineTimeout: ReturnType<typeof setTimeout> | undefined;
 
@@ -48,6 +86,10 @@ class XordleRoom extends Room {
         };
     }
 
+    getFinishedRound(): FinishedRound | undefined {
+        return this.completedRound;
+    }
+
     getSettings(): Settings {
         return this.settings;
     }
@@ -60,7 +102,7 @@ class XordleRoom extends Room {
         this.settings = { ...this.settings, ...settings };
 
         if (this.status === RoundStatus.Active) {
-            this.syncGameClock(now);
+            this.syncRoundClocks(now);
             this.players.forEach((player) => this.syncClueClock(player, now));
             this.scheduleDeadline(now);
         }
@@ -86,7 +128,7 @@ class XordleRoom extends Room {
             this.syncClueClock(player, now);
         }
 
-        this.syncGameClock(now);
+        this.syncRoundClocks(now);
         this.finishIfNobodyCanGuess(now);
         this.scheduleDeadline(now);
     }
@@ -98,7 +140,7 @@ class XordleRoom extends Room {
         const users = super.removeUser(user, options);
 
         // With no connections, hold the round clock until the first player returns.
-        this.syncGameClock(now);
+        this.syncRoundClocks(now);
         this.finishIfNobodyCanGuess(now);
         this.scheduleDeadline(now);
         return users;
@@ -109,8 +151,9 @@ class XordleRoom extends Room {
         const now = performance.now();
         this.advanceTime(now);
         const player = this.players.get(id);
+        const participation = player && this.roundPlayers.get(player);
 
-        if (this.status !== RoundStatus.Active || !player?.inProgress) {
+        if (this.status !== RoundStatus.Active || !player?.inProgress || !participation) {
             return { kind: 'rejected', reason: 'ineligible' };
         }
 
@@ -118,6 +161,9 @@ class XordleRoom extends Room {
         if (result.kind === 'rejected') return result;
 
         if (result.correct) {
+            const activeSpanMs = this.activeSince === undefined ? 0 : now - this.activeSince;
+            participation.outcome = 'solved';
+            participation.solveTimeMs = this.activeElapsedMs + activeSpanMs;
             this.winOrder.push({ id, name: player.getName(), attempts: player.getAttempts() });
 
             // With fewest-attempts ranking, a later solve can take first place.
@@ -129,6 +175,7 @@ class XordleRoom extends Room {
 
             this.message = '#' + rank + ' - ' + player.getName();
         } else if (this.settings[Setting.SIX_ATTEMPTS] && player.getAttempts() >= this.maxAttempts) {
+            participation.outcome = 'exhausted';
             player.setInProgress(false);
         }
 
@@ -136,7 +183,7 @@ class XordleRoom extends Room {
         this.syncClueClock(player, now);
 
         if (result.correct && this.settings[Setting.STOP_AT_FIRST_WINNER]) {
-            this.finish(now);
+            this.finish(now, 'first-solve');
         } else {
             this.finishIfNobodyCanGuess(now);
         }
@@ -152,8 +199,11 @@ class XordleRoom extends Room {
         const openingWord = this.settings[Setting.CHAIN] ? this.prevWord : '';
         this.word = WordUtil.getRandomWord(openingWord);
         this.status = RoundStatus.Active;
+        this.roundNumber++;
+        this.activeSince = undefined;
+        this.activeElapsedMs = 0;
         this.gameClock.reset();
-        this.syncGameClock(now);
+        this.syncRoundClocks(now);
 
         // Only players present at the start receive the previous answer as a Chain clue.
         this.players.forEach((player) => {
@@ -171,7 +221,8 @@ class XordleRoom extends Room {
     end(): boolean {
         if (this.status === RoundStatus.Lobby) return false;
 
-        this.advanceTime(performance.now());
+        const now = performance.now();
+        this.advanceTime(now);
 
         // Reset disconnected boards too so returning players start the next round fresh.
         this.stopDeadlineTimer();
@@ -183,6 +234,7 @@ class XordleRoom extends Room {
         this.prevWord = this.word;
         this.word = '';
         this.status = RoundStatus.Lobby;
+        this.syncRoundClocks(now);
         this.winOrder = [];
         this.message = '';
         this.gameClock.reset();
@@ -196,11 +248,20 @@ class XordleRoom extends Room {
 
     private startPlayer(player: Player): void {
         player.start();
-        this.roundPlayers.add(player);
+        this.roundPlayers.set(player, { outcome: 'unfinished', solveTimeMs: null });
     }
 
-    private syncGameClock(now: number): void {
-        if (this.status === RoundStatus.Active && this.settings[Setting.GAME_TIMER] && this.players.size) {
+    private syncRoundClocks(now: number): void {
+        const playing = this.status === RoundStatus.Active && this.players.size > 0;
+
+        if (playing) {
+            this.activeSince ??= now;
+        } else if (this.activeSince !== undefined) {
+            this.activeElapsedMs += now - this.activeSince;
+            this.activeSince = undefined;
+        }
+
+        if (playing && this.settings[Setting.GAME_TIMER]) {
             this.gameClock.resume(now);
         } else {
             this.gameClock.pause(now);
@@ -267,7 +328,7 @@ class XordleRoom extends Room {
             }
 
             if (this.gameClock.deadlineMs === deadline) {
-                this.finish(deadline);
+                this.finish(deadline, 'time-limit');
                 break;
             }
 
@@ -286,19 +347,40 @@ class XordleRoom extends Room {
         const canGuess = Array.from(this.players.values()).some((player) => player.inProgress);
 
         if (!canGuess) {
-            this.finish(now);
+            this.finish(now, 'no-eligible-players');
         }
     }
 
-    private finish(now: number): void {
+    private finish(now: number, reason: RoundFinishReason): void {
         this.status = RoundStatus.Finished;
-        this.gameClock.pause(now);
+        this.syncRoundClocks(now);
+
+        // Freeze the final visible boards before a reset can clear the live player state.
+        const players = Array.from(
+            this.roundPlayers,
+            ([player, participation]): FinishedPlayer => ({
+                seatId: player.getID(),
+                name: player.getName(),
+                ...participation,
+                attempts: player.getAttempts(),
+                board: player.history.map((row) => row.map((letter) => ({ ...letter }))),
+            }),
+        );
+
+        this.completedRound = {
+            roundNumber: this.roundNumber,
+            answer: this.word,
+            reason,
+            solvedSeatIds: this.winOrder.map(({ id }) => id),
+            players,
+        };
 
         // Revoke eligibility for disconnected participants as well as connected ones.
-        this.roundPlayers.forEach((player) => {
+        for (const player of this.roundPlayers.keys()) {
             player.setInProgress(false);
             player.clueClock.pause(now);
-        });
+        }
+
         this.stopDeadlineTimer();
     }
 }
