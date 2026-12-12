@@ -11,10 +11,10 @@ A late guess cannot beat an expired clock even if a server callback runs late. K
 
 | # | Observable outcome | Check method | Owner | Status |
 | --- | --- | --- | --- | --- |
-| D1 | A timed round ends at 120 seconds. A guess received at or after the deadline is rejected even before the timer callback runs. | Fake monotonic time and socket tests. | Main | Pending |
-| D2 | An accepted guess resets the clue deadline. At expiry the oldest row and duplicate entry disappear. Attempts, remaining rows, and eligible Chain behavior are preserved. | Room lifecycle tests with exact boundaries and delayed callbacks. | Main | Pending |
-| D3 | Disconnect freezes that player's clue clock. An empty room freezes the round clock until someone returns. Active timer settings preserve remaining time across off and on. | Fake time for empty pause, partial pause, seat recovery and setting changes. | Main | Pending |
-| D4 | The visible clock updates without a snapshot every second. Server events still control eligibility, row removal and reveal. | Frame counts, WebKit countdown and refresh, shared type checks. | Main | Pending |
+| D1 | A timed round ends at 120 seconds. A guess received at or after the deadline is rejected even before the timer callback runs. | Fake monotonic time and socket tests. | Main | Verified |
+| D2 | An accepted guess resets the clue deadline. At expiry the oldest row and duplicate entry disappear. Attempts, remaining rows, and eligible Chain behavior are preserved. | Room lifecycle tests with exact boundaries and delayed callbacks. | Main | Verified |
+| D3 | Disconnect freezes that player's clue clock. An empty room freezes the round clock until someone returns. Active timer settings preserve remaining time across off and on. | Fake time for empty pause, partial pause, seat recovery and setting changes. | Main | Verified |
+| D4 | The visible clock updates without a snapshot every second. Server events still control eligibility, row removal and reveal. | Frame counts, WebKit countdown and refresh, shared type checks. | Main | Verified |
 
 ## 3. Verified findings
 
