@@ -1,10 +1,16 @@
 import Player from './Player';
 import { RoundStatus, type RoomData } from '@xordle/common';
 
-const generateName = (users: Set<string>, name?: string): string =>
-    name || 'PLAYER ' + users.size;
+const generateName = (users: Set<string>, name?: string): string => name || 'PLAYER ' + users.size;
 
 export { RoundStatus, type RoomData };
+
+const HOST_REJOIN_GRACE_MS = 5000;
+
+interface RemoveUserOptions {
+    resumable?: boolean;
+    onHostChange?: () => void;
+}
 
 class Room {
     id: string;
@@ -16,21 +22,14 @@ class Room {
     paused: boolean;
     protected status: RoundStatus;
     message: string;
+    private hostHandoff: ReturnType<typeof setTimeout> | undefined;
     protected _onClearTimeout: ((id: string) => boolean) | null;
 
-    constructor(
-        id: string,
-        host: string,
-        hostName?: string,
-        onClearTimeout: ((id: string) => boolean) | null = null,
-    ) {
+    constructor(id: string, host: string, hostName?: string, onClearTimeout: ((id: string) => boolean) | null = null) {
         this.id = id;
         this.host = host;
         this.users = new Set([host]);
-        this.players = new Map<string, Player>().set(
-            host,
-            new Player(host, generateName(this.users, hostName)),
-        );
+        this.players = new Map<string, Player>().set(host, new Player(host, generateName(this.users, hostName)));
         this.inactivePlayers = new Map<string, Player>();
         this.interval = null;
         this.paused = false;
@@ -65,48 +64,57 @@ class Room {
         return this.host;
     }
 
-    addUser(user: string, name?: string): void {
+    addUser(user: string, name?: string, onHostChange?: () => void): void {
         // A repeat JOIN should keep the connected player's board and name.
         if (this.players.has(user)) return;
 
         this.users.add(user);
-        this.players.set(
-            user,
-            this.inactivePlayers.get(user) || new Player(user, generateName(this.users, name)),
-        );
+        this.players.set(user, this.inactivePlayers.get(user) || new Player(user, generateName(this.users, name)));
         this.inactivePlayers.delete(user);
 
-        if (this._onClearTimeout?.(this.id)) {
-            this.host = user;
-            this.unpauseInterval();
-        }
+        if (this._onClearTimeout?.(this.id)) this.unpauseInterval();
+        this.updateHost(onHostChange);
     }
 
-    removeUser(user: string): Set<string> {
+    removeUser(user: string, { resumable = false, onHostChange }: RemoveUserOptions = {}): Set<string> {
         const player = this.players.get(user);
         if (!player) return this.users;
 
-        // Keep the player available for rejoining with the same board.
         this.users.delete(user);
-        this.inactivePlayers.set(user, player);
         this.players.delete(user);
 
-        if (this.host === user && this.users.size > 0) {
-            this.host = Array.from(this.users)[0];
-            console.log('PROCESS: Picking', `[${this.host}]`, 'as new host for', `[${this.id}]`);
-        }
+        if (resumable) this.inactivePlayers.set(user, player);
 
+        this.updateHost(onHostChange);
         return this.users;
     }
 
-    refreshUser(previousID: string, currentID: string): boolean {
-        const player = this.inactivePlayers.get(previousID);
-        if (!player) return false;
+    // A reconnect keeps the host seat during a brief gap. Explicit departure hands off immediately.
+    private updateHost(onHostChange?: () => void): void {
+        const next = this.users.values().next().value;
 
-        player.setID(currentID);
-        this.inactivePlayers.set(currentID, player);
-        this.inactivePlayers.delete(previousID);
-        return true;
+        if (!next || this.users.has(this.host)) {
+            clearTimeout(this.hostHandoff);
+            this.hostHandoff = undefined;
+            return;
+        }
+
+        if (!this.inactivePlayers.has(this.host)) {
+            this.host = next;
+            return;
+        }
+
+        if (this.hostHandoff) return;
+
+        this.hostHandoff = setTimeout(() => {
+            this.hostHandoff = undefined;
+            const replacement = this.users.values().next().value;
+
+            if (replacement && !this.users.has(this.host)) {
+                this.host = replacement;
+                onHostChange?.();
+            }
+        }, HOST_REJOIN_GRACE_MS);
     }
 
     getUsers(): string[] {

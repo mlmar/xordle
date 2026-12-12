@@ -1,8 +1,9 @@
-import { v4, validate as validateUUID } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import ws from 'ws';
 import type { Server } from 'http';
 import {
     RoundStatus,
+    SEAT_MOVED_CLOSE_CODE,
     Setting,
     SocketAction,
     type ClientCommand,
@@ -13,15 +14,21 @@ import {
 } from '@xordle/common';
 import * as roomUtil from '../util/RoomUtil';
 import type XordleRoom from '../util/XordleRoom';
+import { readBrowserSession, type BrowserSessionOptions } from './BrowserSession';
 
 interface AppSocket extends ws.WebSocket {
-    id: string;
+    sessionId: string;
     name?: string;
-    room?: string;
+    superseded?: boolean;
 }
 
-const CLIENTS = new Map<string, AppSocket>();
-const DISCONNECTED_CLIENTS = new Map<string, string>();
+interface Seat {
+    id: string;
+    room: XordleRoom;
+}
+
+const sessionSeats = new Map<string, Seat>();
+const seatSockets = new Map<string, AppSocket>();
 const SETTING_KEYS = new Set<string>(Object.values(Setting));
 
 interface SnapshotOptions {
@@ -55,6 +62,7 @@ const decodeCommand = (data: ws.RawData): ClientCommand | undefined => {
         switch (action) {
             case SocketAction.CREATE:
             case SocketAction.LEAVE:
+            case SocketAction.RECONNECT:
             case SocketAction.START:
             case SocketAction.END:
                 return { action };
@@ -72,11 +80,6 @@ const decodeCommand = (data: ws.RawData): ClientCommand | undefined => {
         case SocketAction.JOIN:
             if (typeof payload.room === 'string' && /^[a-z]{5}$/i.test(payload.room)) {
                 return { action, payload: { room: payload.room.toUpperCase() } };
-            }
-            return;
-        case SocketAction.RECONNECT:
-            if (typeof payload.previousID === 'string' && validateUUID(payload.previousID)) {
-                return { action, payload: { previousID: payload.previousID } };
             }
             return;
         case SocketAction.ENTER_WORD: {
@@ -107,7 +110,7 @@ const sendToSocket = (socket: AppSocket | undefined, event: ServerEvent): void =
 // Project each player's board and keep standings private until the round finishes.
 const sendPlayerSnapshots = (room: XordleRoom, { ids = room.getActiveUsers(), entry }: SnapshotOptions = {}): void => {
     const { id: roomId, host, playerCount, status, message, word, winOrder, timeRemaining } = room.getData();
-    // Omit connection IDs because they also identify seats eligible for reconnect.
+    // Standings identify players by their display names. Seat ownership stays server-side.
     const standings = status === RoundStatus.Finished ? winOrder.map(({ name, attempts }) => ({ name, attempts })) : [];
     const settings = room.getSettings();
 
@@ -115,7 +118,7 @@ const sendPlayerSnapshots = (room: XordleRoom, { ids = room.getActiveUsers(), en
         const player = room.getPlayerData(id);
         if (!player) continue;
 
-        sendToSocket(CLIENTS.get(id), {
+        sendToSocket(seatSockets.get(id), {
             action: SocketAction.ROOM_SNAPSHOT,
             payload: {
                 snapshot: {
@@ -138,126 +141,107 @@ const sendPlayerSnapshots = (room: XordleRoom, { ids = room.getActiveUsers(), en
     }
 };
 
-const getJoinedRoom = (socket: AppSocket): XordleRoom | undefined => {
-    if (!socket.room) return;
-
-    const room = roomUtil.get(socket.room);
-    if (room?.users.has(socket.id)) return room;
-};
-
 const failEntry = (socket: AppSocket, payload: RoomEntryFailure): void => {
     sendToSocket(socket, { action: SocketAction.ROOM_ENTRY_FAILED, payload });
 };
 
-const joinRoom = (socket: AppSocket, room: XordleRoom, command: RoomEntryCommand): void => {
-    socket.room = room.getID();
-    room.addUser(socket.id, socket.name);
-    sendPlayerSnapshots(room, { entry: { id: socket.id, command } });
+const enterSeat = (socket: AppSocket, seat: Seat, command: RoomEntryCommand): void => {
+    const previous = seatSockets.get(seat.id);
+    seatSockets.set(seat.id, socket);
+
+    if (previous && previous !== socket) {
+        // Install the new owner before a late message or close from the old socket can run.
+        previous.superseded = true;
+        previous.close(SEAT_MOVED_CLOSE_CODE, 'Seat moved to another tab');
+    }
+
+    const { room, id } = seat;
+    room.addUser(id, socket.name, () => sendPlayerSnapshots(room));
+    sendPlayerSnapshots(room, { entry: { id, command } });
 };
 
-const handleJoin = (socket: AppSocket, id: string, joinedRoom: XordleRoom | undefined): void => {
-    if (joinedRoom?.getID() === id) {
-        sendPlayerSnapshots(joinedRoom, {
-            ids: [socket.id],
-            entry: { id: socket.id, command: SocketAction.JOIN },
-        });
+const handleJoin = (socket: AppSocket, roomId: string, seat: Seat | undefined): void => {
+    if (seat) {
+        if (seat.room.getID() === roomId && seatSockets.get(seat.id) === socket) {
+            sendPlayerSnapshots(seat.room, {
+                ids: [seat.id],
+                entry: { id: seat.id, command: SocketAction.JOIN },
+            });
+        } else {
+            failEntry(socket, { command: SocketAction.JOIN, reason: 'already-in-room' });
+        }
         return;
     }
 
-    if (joinedRoom) {
-        failEntry(socket, { command: SocketAction.JOIN, reason: 'already-in-room' });
-        return;
-    }
-
-    const room = roomUtil.get(id);
+    const room = roomUtil.get(roomId);
     if (!room) {
         failEntry(socket, { command: SocketAction.JOIN, reason: 'room-unavailable' });
         return;
     }
 
-    joinRoom(socket, room, SocketAction.JOIN);
+    const newSeat = { id: randomUUID(), room };
+    sessionSeats.set(socket.sessionId, newSeat);
+    enterSeat(socket, newSeat, SocketAction.JOIN);
 };
 
-// Move the inactive record before joining so the round can recover its original Player.
-const handleReconnect = (socket: AppSocket, previousID: string, joinedRoom: XordleRoom | undefined): void => {
-    if (joinedRoom) {
-        failEntry(socket, { command: SocketAction.RECONNECT, reason: 'already-in-room' });
+const exitSeat = (socket: AppSocket, { id, room }: Seat, resumable: boolean): void => {
+    seatSockets.delete(id);
+    if (!resumable) sessionSeats.delete(socket.sessionId);
+
+    const users = room.removeUser(id, { resumable, onHostChange: () => sendPlayerSnapshots(room) });
+    if (users.size) {
+        sendPlayerSnapshots(room);
         return;
     }
 
-    const roomId = DISCONNECTED_CLIENTS.get(previousID);
-    const room = roomId ? roomUtil.get(roomId) : undefined;
-
-    if (!room?.refreshUser(previousID, socket.id)) {
-        const previousSocket = CLIENTS.get(previousID);
-
-        // A refresh can connect before the old socket closes. Only its close makes the seat available.
-        if (previousSocket && previousSocket !== socket && getJoinedRoom(previousSocket)) {
-            failEntry(socket, { command: SocketAction.RECONNECT, reason: 'reconnect-pending-close' });
-        } else {
-            DISCONNECTED_CLIENTS.delete(previousID);
-            failEntry(socket, { command: SocketAction.RECONNECT, reason: 'reconnect-unavailable' });
+    room.pauseInterval();
+    roomUtil.remove(room, () => {
+        for (const [sessionId, seat] of sessionSeats) {
+            if (seat.room === room) sessionSeats.delete(sessionId);
         }
-        return;
-    }
-
-    DISCONNECTED_CLIENTS.delete(previousID);
-    joinRoom(socket, room, SocketAction.RECONNECT);
+    });
 };
 
-const handleLeave = (socket: AppSocket, room: XordleRoom): void => {
-    const users = room.removeUser(socket.id);
-    socket.room = undefined;
-
-    // An empty room uses the existing pause and expiry policy.
-    if (users.size === 0) {
-        room.pauseInterval();
-        roomUtil.remove(room.getID());
-        return;
-    }
-
-    sendPlayerSnapshots(room);
-};
-
-const handleClose = (socket: AppSocket): void => {
-    CLIENTS.delete(socket.id);
-    const room = getJoinedRoom(socket);
-
-    // Only an unexpected disconnect leaves a record eligible for automatic rejoin.
-    if (room) {
-        handleLeave(socket, room);
-        DISCONNECTED_CLIENTS.set(socket.id, room.getID());
-    }
-};
-
-// Each command applies the existing room rules before publishing the resulting state.
+// Only the seat's current socket can affect its player or host permissions.
 const handleCommand = (socket: AppSocket, command: ClientCommand): void => {
-    const room = getJoinedRoom(socket);
+    if (socket.superseded) return;
+
+    const seat = sessionSeats.get(socket.sessionId);
+    const activeSeat = seat && seatSockets.get(seat.id) === socket ? seat : undefined;
 
     switch (command.action) {
         case SocketAction.SET_NAME:
             socket.name = command.payload.name;
             return;
-        case SocketAction.CREATE:
-            if (room) {
+        case SocketAction.CREATE: {
+            if (seat) {
                 failEntry(socket, { command: command.action, reason: 'already-in-room' });
                 return;
             }
 
-            socket.room = roomUtil.create(socket.id, socket.name);
-            sendPlayerSnapshots(roomUtil.get(socket.room)!, { entry: { id: socket.id, command: command.action } });
+            const id = randomUUID();
+            const room = roomUtil.create(id, socket.name);
+            const newSeat = { id, room };
+            sessionSeats.set(socket.sessionId, newSeat);
+            enterSeat(socket, newSeat, command.action);
             return;
+        }
         case SocketAction.JOIN:
-            handleJoin(socket, command.payload.room, room);
+            handleJoin(socket, command.payload.room, seat);
             return;
         case SocketAction.RECONNECT:
-            handleReconnect(socket, command.payload.previousID, room);
+            if (seat) {
+                enterSeat(socket, seat, command.action);
+            } else {
+                failEntry(socket, { command: command.action, reason: 'reconnect-unavailable' });
+            }
             return;
         case SocketAction.LEAVE:
-            if (room) handleLeave(socket, room);
+            if (activeSeat) exitSeat(socket, activeSeat, false);
             return;
         case SocketAction.START:
-            if (room && room.host === socket.id && room.start()) {
+            if (activeSeat && activeSeat.room.host === activeSeat.id && activeSeat.room.start()) {
+                const { room } = activeSeat;
                 room.startInterval(() => {
                     room.decrementCountdown();
                     sendPlayerSnapshots(room);
@@ -266,24 +250,24 @@ const handleCommand = (socket: AppSocket, command: ClientCommand): void => {
             }
             return;
         case SocketAction.END:
-            if (room && room.host === socket.id && room.end()) {
-                sendPlayerSnapshots(room);
+            if (activeSeat && activeSeat.room.host === activeSeat.id && activeSeat.room.end()) {
+                sendPlayerSnapshots(activeSeat.room);
             }
             return;
         case SocketAction.SETTINGS_UPDATE:
-            if (room && room.host === socket.id) {
-                room.setSettings(socket.id, command.payload.settings);
-                sendPlayerSnapshots(room);
+            if (activeSeat && activeSeat.room.host === activeSeat.id) {
+                activeSeat.room.setSettings(activeSeat.id, command.payload.settings);
+                sendPlayerSnapshots(activeSeat.room);
             }
             return;
         case SocketAction.ENTER_WORD: {
-            const result: GuessResult = room?.enterWord(socket.id, command.payload.current) ?? {
+            const result: GuessResult = activeSeat?.room.enterWord(activeSeat.id, command.payload.current) ?? {
                 kind: 'rejected',
                 reason: 'ineligible',
             };
 
-            if (room && result.kind === 'accepted') {
-                sendPlayerSnapshots(room);
+            if (activeSeat && result.kind === 'accepted') {
+                sendPlayerSnapshots(activeSeat.room);
             }
 
             sendToSocket(socket, { action: SocketAction.GUESS_RESULT, payload: result });
@@ -292,22 +276,37 @@ const handleCommand = (socket: AppSocket, command: ClientCommand): void => {
     }
 };
 
-const init = (server: Server): void => {
-    const wsServer = new ws.Server({ server });
-    wsServer.on('connection', (socket) => {
-        const appSocket = socket as AppSocket;
-        appSocket.id = v4();
-        CLIENTS.set(appSocket.id, appSocket);
-        sendToSocket(appSocket, { action: SocketAction.SET_ID, payload: appSocket.id });
+const init = (server: Server, { origins, secure }: BrowserSessionOptions): void => {
+    const wsServer = new ws.Server({ noServer: true });
 
-        socket.on('message', (data, isBinary) => {
-            if (isBinary) return;
+    server.on('upgrade', (request, transport, head) => {
+        const sessionId = readBrowserSession(request.headers.cookie, secure);
 
-            const command = decodeCommand(data);
-            if (command) handleCommand(appSocket, command);
+        if (request.url !== '/socket' || !origins.has(request.headers.origin ?? '') || !sessionId) {
+            transport.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+            return;
+        }
+
+        wsServer.handleUpgrade(request, transport, head, (socket) => {
+            const appSocket = socket as AppSocket;
+            appSocket.sessionId = sessionId;
+            sendToSocket(appSocket, {
+                action: SocketAction.SESSION_READY,
+                payload: { canResume: sessionSeats.has(sessionId) },
+            });
+
+            socket.on('message', (data, isBinary) => {
+                if (isBinary) return;
+
+                const command = decodeCommand(data);
+                if (command) handleCommand(appSocket, command);
+            });
+
+            socket.on('close', () => {
+                const seat = sessionSeats.get(sessionId);
+                if (seat && seatSockets.get(seat.id) === appSocket) exitSeat(appSocket, seat, true);
+            });
         });
-
-        socket.on('close', () => handleClose(appSocket));
     });
 };
 

@@ -135,21 +135,19 @@ test('a new player can join an active round while returning players keep their s
     assert.equal(room.getData().status, 1);
 
     // Repeating removal must preserve the solved player's saved board for reconnect.
-    room.removeUser('host');
-    room.removeUser('host');
-    room.refreshUser('host', 'returned');
-    room.addUser('returned');
+    room.removeUser('host', { resumable: true });
+    room.removeUser('host', { resumable: true });
+    room.addUser('host');
 
-    room.removeUser('second');
-    room.refreshUser('second', 'second-returned');
-    room.addUser('second-returned');
+    room.removeUser('second', { resumable: true });
+    room.addUser('second');
 
-    assert.equal(room.getPlayerData('returned')?.inProgress, false);
-    assert.equal(room.getPlayerData('returned')?.history.length, 1);
-    assert.equal(room.getData().winOrder[0]?.id, 'returned');
+    assert.equal(room.getPlayerData('host')?.inProgress, false);
+    assert.equal(room.getPlayerData('host')?.history.length, 1);
+    assert.equal(room.getData().winOrder[0]?.id, 'host');
 
-    assert.equal(room.getPlayerData('second-returned')?.inProgress, false);
-    assert.equal(room.getPlayerData('second-returned')?.attempts, 6);
+    assert.equal(room.getPlayerData('second')?.inProgress, false);
+    assert.equal(room.getPlayerData('second')?.attempts, 6);
 });
 
 test('departure finishes the round when the remaining player already solved', (t) => {
@@ -182,7 +180,7 @@ test('an empty active room can pause and resume a returning player’s board', (
     guess(room, 'host', 'CRANE');
     const activeTime = room.getData().timeRemaining;
 
-    room.removeUser('host');
+    room.removeUser('host', { resumable: true });
     room.pauseInterval();
     hasExpiry = true;
     room.decrementCountdown();
@@ -190,15 +188,14 @@ test('an empty active room can pause and resume a returning player’s board', (
     assert.equal(room.getData().status, 1);
     assert.equal(room.getData().timeRemaining, activeTime);
 
-    room.refreshUser('host', 'returned');
-    room.addUser('returned');
+    room.addUser('host');
     room.decrementCountdown();
 
-    assert.equal(room.getData().host, 'returned');
+    assert.equal(room.getData().host, 'host');
     assert.equal(room.getData().timeRemaining, activeTime - 1);
 
-    assert.equal(room.getPlayerData('returned')?.attempts, 1);
-    assert.equal(room.getPlayerData('returned')?.inProgress, true);
+    assert.equal(room.getPlayerData('host')?.attempts, 1);
+    assert.equal(room.getPlayerData('host')?.inProgress, true);
 });
 
 test('countdown expiry reveals the answer and stops the interval', (t) => {

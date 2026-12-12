@@ -4,7 +4,7 @@ import type { GuessResult, LetterData, PlayerData } from '@xordle/common';
 const TIME_LIMIT = 31;
 
 class Player {
-    id: string;
+    readonly id: string;
     name: string;
     keys: Record<string, number>;
     history: LetterData[][];
@@ -24,10 +24,6 @@ class Player {
         this.countdown = 0;
         this.timeRemaining = 0;
         this.attempts = 0;
-    }
-
-    setID(id: string): void {
-        this.id = id;
     }
 
     getName(): string {

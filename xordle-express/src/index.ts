@@ -6,8 +6,15 @@ import cors from 'cors';
 import path from 'path';
 import './util/WordUtil';
 import socketServer from './socket/SocketServer';
+import { browserSession } from './socket/BrowserSession';
 
 const app = express();
+const isDev = Boolean(process.env.DEV);
+const defaultOrigins = isDev ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : ['https://www.xordle.app'];
+const browserSessionOptions = {
+    origins: new Set(process.env.CORS_ORIGIN ? [process.env.CORS_ORIGIN] : defaultOrigins),
+    secure: !isDev,
+};
 
 app.use(
     cors({
@@ -21,14 +28,16 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+app.post('/api/session', browserSession(browserSessionOptions));
+
 const port = process.env.PORT || 3300;
 const server = app.listen(port, () => {
     console.log('Listening on', port);
 });
 
-socketServer(server);
+socketServer(server, browserSessionOptions);
 
-if (!process.env.DEV) {
+if (!isDev) {
     console.log('Serving production directory');
     const REACT_DIRECTORY = '../xordle-vite/dist';
 
