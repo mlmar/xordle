@@ -18,24 +18,20 @@ class Room {
     users: Set<string>;
     players: Map<string, Player>;
     inactivePlayers: Map<string, Player>;
-    interval: ReturnType<typeof setInterval> | null;
-    paused: boolean;
     protected status: RoundStatus;
     message: string;
     private hostHandoff: ReturnType<typeof setTimeout> | undefined;
-    protected _onClearTimeout: ((id: string) => boolean) | null;
+    private readonly clearExpiry: ((id: string) => void) | undefined;
 
-    constructor(id: string, host: string, hostName?: string, onClearTimeout: ((id: string) => boolean) | null = null) {
+    constructor(id: string, host: string, hostName?: string, clearExpiry?: (id: string) => void) {
         this.id = id;
         this.host = host;
         this.users = new Set([host]);
         this.players = new Map<string, Player>().set(host, new Player(host, generateName(this.users, hostName)));
         this.inactivePlayers = new Map<string, Player>();
-        this.interval = null;
-        this.paused = false;
         this.status = RoundStatus.Lobby;
         this.message = '';
-        this._onClearTimeout = onClearTimeout;
+        this.clearExpiry = clearExpiry;
     }
 
     getData(): RoomData {
@@ -72,7 +68,7 @@ class Room {
         this.players.set(user, this.inactivePlayers.get(user) || new Player(user, generateName(this.users, name)));
         this.inactivePlayers.delete(user);
 
-        if (this._onClearTimeout?.(this.id)) this.unpauseInterval();
+        this.clearExpiry?.(this.id);
         this.updateHost(onHostChange);
     }
 
@@ -123,29 +119,6 @@ class Room {
 
     getActiveUsers(): string[] {
         return Array.from(this.users).filter((user) => this.players.get(user));
-    }
-
-    startInterval(callback: () => void, time: number): void {
-        if (this.interval) return;
-        this.interval = setInterval(() => {
-            if (!this.paused) callback();
-        }, time);
-    }
-
-    stopInterval(): void {
-        if (!this.interval) return;
-        clearInterval(this.interval);
-        this.interval = null;
-    }
-
-    pauseInterval(): void {
-        this.paused = true;
-        console.log('PROCESS: Pausing interval for', `[${this.id}]`);
-    }
-
-    unpauseInterval(): void {
-        this.paused = false;
-        console.log('PROCESS: Unpausing interval for', `[${this.id}]`);
     }
 }
 

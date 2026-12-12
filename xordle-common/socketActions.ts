@@ -38,6 +38,7 @@ export type ClientCommand = {
 }[keyof ClientCommandPayloads];
 
 export interface RoomSnapshot {
+    serverTimeMs: number;
     room: Omit<XordleRoomData, 'host' | 'winOrder'> & {
         isHost: boolean;
         winOrder: Omit<WinEntry, 'id'>[];

@@ -22,11 +22,11 @@ const randomID = (): string => {
     return result;
 };
 
-export const create = (host: string, hostName?: string): XordleRoom => {
+export const create = (host: string, hostName?: string, onDeadline?: (room: XordleRoom) => void): XordleRoom => {
     let id = randomID();
     while (ROOMS.has(id)) id = randomID();
 
-    const room = new XordleRoom(id, host, hostName, clearRoomTimeout);
+    const room = new XordleRoom(id, host, hostName, clearRoomTimeout, onDeadline);
     ROOMS.set(id, room);
     return room;
 };
@@ -41,7 +41,7 @@ export const remove = (room: XordleRoom, onExpired: () => void): void => {
         ROOM_TIMEOUTS.delete(id);
         if (ROOMS.get(id) !== room || room.users.size) return;
 
-        room.stopInterval();
+        room.stopDeadlineTimer();
         ROOMS.delete(id);
         onExpired();
     }, TIME_TO_REMOVE_ROOM);

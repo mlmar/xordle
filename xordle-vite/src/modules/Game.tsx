@@ -1,21 +1,54 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import './Game.css';
 import { useSocketClient } from '@/hooks/useSocketClient.ts';
 import GameBoard from './GameBoard';
-import { RoundStatus, Setting, SocketAction, type RoomSnapshot } from '@xordle/common';
+import {
+    CLUE_DURATION_MS,
+    RoundStatus,
+    Setting,
+    SocketAction,
+    type RoomSnapshot,
+    type TimerState,
+} from '@xordle/common';
+
+const DISPLAY_INTERVAL_MS = 100;
+
+const remainingMs = (timer: TimerState | null, serverTime: number): number => {
+    if (!timer) return 0;
+    if ('remainingMs' in timer) return timer.remainingMs;
+
+    return Math.max(0, timer.deadlineMs - serverTime);
+};
 
 interface GameProps extends React.PropsWithChildren {
     snapshot: RoomSnapshot;
+    receivedAt: number;
     resetCount: number;
 }
 
 // Render room state from the latest snapshot and keep unsubmitted letters local.
-const Game = ({ snapshot, resetCount, children }: GameProps) => {
-    const { room: gameData, player: playerData, settings } = snapshot;
+const Game = ({ snapshot, receivedAt, resetCount, children }: GameProps) => {
+    const { room: gameData, player: playerData, settings, serverTimeMs } = snapshot;
 
     const client = useSocketClient();
     const [draft, setDraft] = useState<{ resetCount: number; letters: string[] }>({ resetCount, letters: [] });
     const [showSettings, setShowSettings] = useState(false);
+    const [lastTick, setLastTick] = useState(0);
+    const hasRunningClock =
+        (gameData.gameTimer !== null && 'deadlineMs' in gameData.gameTimer) ||
+        (playerData.clueTimer !== null && 'deadlineMs' in playerData.clueTimer);
+
+    // Advance the display from the snapshot's server sample using only elapsed browser time.
+    useEffect(() => {
+        if (!hasRunningClock) return;
+
+        const interval = window.setInterval(() => setLastTick(performance.now()), DISPLAY_INTERVAL_MS);
+        return () => window.clearInterval(interval);
+    }, [hasRunningClock]);
+
+    const serverTime = serverTimeMs + Math.max(0, lastTick - receivedAt);
+    const gameSeconds = Math.ceil(remainingMs(gameData.gameTimer, serverTime) / 1000);
+    const clueProgress = Math.min(1, remainingMs(playerData.clueTimer, serverTime) / CLUE_DURATION_MS);
     const isLobby = gameData.status === RoundStatus.Lobby;
 
     // Clear unsubmitted letters even when a reset and the next start render together.
@@ -117,13 +150,11 @@ const Game = ({ snapshot, resetCount, children }: GameProps) => {
                     current={draft.letters}
                     onKeyPress={handleKeyPress}
                     inProgress={playerData.inProgress}
-                    timeRemaining={playerData.timeRemaining}
+                    timeRemaining={clueProgress}
                     showTimeRemaining={settings[Setting.GUESS_TIMER]}
                     keyboardDisabled={!playerData.inProgress}
                     room={gameData.id}
-                    message={
-                        (settings[Setting.GAME_TIMER] ? '[' + gameData.timeRemaining + '] ' : '') + gameData.message
-                    }
+                    message={(settings[Setting.GAME_TIMER] ? '[' + gameSeconds + '] ' : '') + gameData.message}
                 />
             )}
 

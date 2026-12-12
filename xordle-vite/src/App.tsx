@@ -89,8 +89,10 @@ const App = () => {
     });
 
     useSocketClientEvent(SocketAction.ROOM_SNAPSHOT, ({ snapshot, entry }) => {
+        const receivedAt = performance.now();
+
         if (!entry) {
-            dispatch({ type: 'updateRoom', snapshot });
+            dispatch({ type: 'updateRoom', snapshot, receivedAt });
             return;
         }
 
@@ -99,7 +101,7 @@ const App = () => {
         if (!pending || pending.command.action !== entry) return;
 
         clearPendingEntry();
-        dispatch({ type: 'viewGame', snapshot });
+        dispatch({ type: 'viewGame', snapshot, receivedAt });
     });
 
     useSocketClientEvent(SocketAction.ROOM_ENTRY_FAILED, ({ command }) => {
@@ -219,7 +221,7 @@ const App = () => {
             case 'game':
                 return (
                     state.snapshot && (
-                        <Game snapshot={state.snapshot} resetCount={state.resetCount}>
+                        <Game snapshot={state.snapshot} receivedAt={state.receivedAt} resetCount={state.resetCount}>
                             {backBtn}
                         </Game>
                     )
@@ -253,6 +255,7 @@ type XordleState = {
     roomCode: string;
     name: string;
     snapshot: RoomSnapshot | null;
+    receivedAt: number;
     resetCount: number;
     notice?: string;
 };
@@ -260,7 +263,7 @@ type XordleState = {
 type AppAction =
     | { type: 'viewMain'; notice?: string }
     | { type: 'viewCodeInput' }
-    | { type: 'viewGame' | 'updateRoom'; snapshot: RoomSnapshot }
+    | { type: 'viewGame' | 'updateRoom'; snapshot: RoomSnapshot; receivedAt: number }
     | { type: 'setCodeInput' | 'setNameInput'; payload: string };
 
 // Ignore queued updates for a room after Back has cleared its snapshot.
@@ -269,7 +272,13 @@ const reducer = (state: XordleState, action: AppAction): XordleState => {
         case 'viewMain':
             return { ...state, view: 'main', roomCode: '', snapshot: null, notice: action.notice };
         case 'viewGame':
-            return { ...state, view: 'game', snapshot: action.snapshot, resetCount: 0 };
+            return {
+                ...state,
+                view: 'game',
+                snapshot: action.snapshot,
+                receivedAt: action.receivedAt,
+                resetCount: 0,
+            };
         case 'updateRoom': {
             if (state.snapshot?.room.id !== action.snapshot.room.id) return state;
 
@@ -279,6 +288,7 @@ const reducer = (state: XordleState, action: AppAction): XordleState => {
             return {
                 ...state,
                 snapshot: action.snapshot,
+                receivedAt: action.receivedAt,
                 resetCount: state.resetCount + Number(reset),
             };
         }
@@ -296,6 +306,7 @@ const initialState: XordleState = {
     roomCode: '',
     name: localStorage.getItem('xordle_name') ?? '',
     snapshot: null,
+    receivedAt: 0,
     resetCount: 0,
 };
 
