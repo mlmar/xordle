@@ -11,10 +11,10 @@ When a round finishes, store a compact server-only record of the answer, finish 
 
 | # | Observable outcome | Check method | Owner | Status |
 | --- | --- | --- | --- | --- |
-| R1 | First-solve, time-limit and no-eligible-player finishes create distinct records. Records include solved, exhausted and unfinished participants, including disconnected or departed participants. | Deterministic room tests with winners and no winners. | Main | Pending |
-| R2 | Solve elapsed time uses the server round clock, includes untimed rounds, excludes empty-room pauses and remains fixed after solving. | Fake monotonic time and active late-join cases. | Main | Pending |
-| R3 | Finished records use copied final board rows, survive reset/start, and get replaced at the next completion. Aborting an active round leaves the preceding record intact. | Mutation, Chain, expired clue and retention tests. | Main | Pending |
-| R4 | The existing standings and answer reveal are unchanged. A socket receives only its own board even after finish. | Existing and extended recipient frame assertions. | Main | Pending |
+| R1 | First-solve, time-limit and no-eligible-player finishes create distinct records. Records include solved, exhausted and unfinished participants, including disconnected or departed participants. | Deterministic room tests with winners and no winners. | Main | Verified |
+| R2 | Solve elapsed time uses the server round clock, includes untimed rounds, excludes empty-room pauses and remains fixed after solving. | Fake monotonic time and active late-join cases. | Main | Verified |
+| R3 | Finished records use copied final board rows, survive reset/start, and get replaced at the next completion. Aborting an active round leaves the preceding record intact. | Mutation, Chain, expired clue and retention tests. | Main | Verified |
+| R4 | The existing standings and answer reveal are unchanged. A socket receives only its own board even after finish. | Existing and extended recipient frame assertions. | Main | Verified |
 
 ## 3. Verified findings
 
