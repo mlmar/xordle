@@ -253,6 +253,8 @@ test('guesses report acceptance or rejection and keep peer boards and IDs privat
     assert.equal(guestFinish.room.status, RoundStatus.Finished);
     assert.equal(guestFinish.room.word, 'ABACK');
     assert.deepEqual(guestFinish.room.winOrder, [{ name: 'HOST', attempts: 1 }]);
+    assert.equal(room.getFinishedRound()?.players.length, 2);
+    assert.ok(!JSON.stringify(guestFinish).includes('solveTimeMs'));
     assert.deepEqual(
         guestFinish.player.history.map((row) => row.map(({ letter }) => letter).join('')),
         ['CRANE'],

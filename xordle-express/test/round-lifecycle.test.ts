@@ -333,3 +333,151 @@ test('a Chain opening clue expires like a submitted row', (t) => {
     assert.equal(room.getPlayerData('host')?.history.length, 0);
     assert.equal(room.getPlayerData('host')?.attempts, 1);
 });
+
+test('a finished result includes departed players and distinguishes matching names by seat', (t) => {
+    let now = 0;
+    t.mock.method(Math, 'random', () => 0);
+    t.mock.method(performance, 'now', () => now);
+    const room = new XordleRoom('room', 'host', 'SAME');
+    room.addUser('guest', 'SAME');
+    room.start();
+    room.addUser('left', 'SAME');
+    guess(room, 'left', 'SLATE');
+    room.removeUser('left');
+    room.removeUser('guest', { resumable: true });
+    room.addUser('guest');
+
+    now = 3250;
+    assert.deepEqual(guess(room, 'host', 'ABACK'), SOLVED);
+    room.addUser('spectator', 'SAME');
+
+    const result = room.getFinishedRound();
+    assert.ok(result);
+    assert.equal(result.roundNumber, 1);
+    assert.equal(result.reason, 'first-solve');
+    assert.equal(result.answer, 'ABACK');
+    assert.deepEqual(result.solvedSeatIds, ['host']);
+    assert.deepEqual(
+        result.players.map(({ seatId, name, outcome, solveTimeMs, attempts }) => ({
+            seatId,
+            name,
+            outcome,
+            solveTimeMs,
+            attempts,
+        })),
+        [
+            { seatId: 'host', name: 'SAME', outcome: 'solved', solveTimeMs: 3250, attempts: 1 },
+            { seatId: 'guest', name: 'SAME', outcome: 'unfinished', solveTimeMs: null, attempts: 0 },
+            { seatId: 'left', name: 'SAME', outcome: 'unfinished', solveTimeMs: null, attempts: 1 },
+        ],
+    );
+    assert.deepEqual(
+        result.players.find(({ seatId }) => seatId === 'left')?.board[0]?.map(({ letter }) => letter),
+        'SLATE'.split(''),
+    );
+});
+
+test('solve times exclude an empty-room pause and survive later solves and ranking', (t) => {
+    let now = 0;
+    t.mock.method(Math, 'random', () => 0);
+    t.mock.method(performance, 'now', () => now);
+    const room = new XordleRoom('room', 'host');
+    room.setSettings('host', {
+        'GAME TIMER': false,
+        'STOP AT FIRST WINNER': false,
+        'WIN BY LEAST ATTEMPTS': true,
+    });
+    room.start();
+    guess(room, 'host', 'CRANE');
+
+    now = 2000;
+    room.removeUser('host', { resumable: true });
+    now = 12_000;
+    room.addUser('host');
+    room.addUser('late');
+
+    now = 13_000;
+    assert.deepEqual(guess(room, 'host', 'ABACK'), SOLVED);
+    assert.equal(room.getFinishedRound(), undefined);
+    now = 15_000;
+    assert.deepEqual(guess(room, 'late', 'ABACK'), SOLVED);
+
+    const result = room.getFinishedRound();
+    assert.equal(result?.reason, 'no-eligible-players');
+    assert.deepEqual(result?.solvedSeatIds, ['late', 'host']);
+    assert.deepEqual(
+        result?.players.map(({ seatId, solveTimeMs }) => ({ seatId, solveTimeMs })),
+        [
+            { seatId: 'host', solveTimeMs: 3000 },
+            { seatId: 'late', solveTimeMs: 5000 },
+        ],
+    );
+});
+
+test('a no-winner result separates exhausted players from unfinished players', (t) => {
+    t.mock.method(Math, 'random', () => 0);
+    const room = new XordleRoom('room', 'host');
+    room.addUser('guest');
+    room.setSettings('host', { 'SIX ATTEMPTS': true, 'GAME TIMER': false });
+    room.start();
+    room.removeUser('guest', { resumable: true });
+    MISSES.forEach((word) => guess(room, 'host', word));
+
+    const result = room.getFinishedRound();
+    assert.equal(result?.reason, 'no-eligible-players');
+    assert.deepEqual(result?.solvedSeatIds, []);
+    assert.deepEqual(
+        result?.players.map(({ outcome, attempts, solveTimeMs }) => ({ outcome, attempts, solveTimeMs })),
+        [
+            { outcome: 'exhausted', attempts: 6, solveTimeMs: null },
+            { outcome: 'unfinished', attempts: 0, solveTimeMs: null },
+        ],
+    );
+});
+
+test('a timed result records attempts without restoring expired clues', (t) => {
+    let now = 0;
+    t.mock.method(Math, 'random', () => 0);
+    t.mock.method(performance, 'now', () => now);
+    const room = new XordleRoom('room', 'host', 'HOST');
+    room.setSettings('host', { 'GUESS TIMER': true });
+    room.start();
+    guess(room, 'host', 'CRANE');
+    now = 120_000;
+    assert.deepEqual(guess(room, 'host', 'ABACK'), INELIGIBLE);
+
+    const result = room.getFinishedRound();
+    assert.equal(result?.reason, 'time-limit');
+    assert.deepEqual(result?.solvedSeatIds, []);
+    assert.deepEqual(result?.players, [
+        { seatId: 'host', name: 'HOST', attempts: 1, outcome: 'unfinished', solveTimeMs: null, board: [] },
+    ]);
+});
+
+test('the saved board survives live mutation, Chain rematch and an abort until the next completion', (t) => {
+    t.mock.method(Math, 'random', () => 0);
+    const room = new XordleRoom('room', 'host');
+    room.setSettings('host', { CHAIN: true });
+    room.start();
+    guess(room, 'host', 'ABACK');
+
+    const first = room.getFinishedRound();
+    const liveCell = room.getPlayerData('host')?.history[0]?.[0];
+    assert.ok(liveCell);
+    liveCell.letter = 'Z';
+    assert.equal(first?.players[0]?.board[0]?.[0]?.letter, 'A');
+
+    room.end();
+    room.start();
+    assert.equal(room.getFinishedRound(), first);
+    assert.equal(room.getPlayerData('host')?.attempts, 1);
+
+    room.end();
+    assert.equal(room.getFinishedRound(), first);
+
+    room.start();
+    guess(room, 'host', room.word);
+    const latest = room.getFinishedRound();
+    assert.equal(latest?.roundNumber, 3);
+    assert.notEqual(latest, first);
+});
