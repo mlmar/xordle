@@ -46,7 +46,7 @@ Use a first-party session cookie so a player who refreshes during a round can re
 
 See the [implementation plan](docs/plans/stable-seats.md) and [PR #4](https://github.com/mlmar/xordle/pull/4).
 
-**Planned.** Requires [typed WebSocket messages](#typed-websocket-messages).
+**Done.** Requires [typed WebSocket messages](#typed-websocket-messages).
 
 ### Server-owned deadlines
 

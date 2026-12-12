@@ -11,9 +11,9 @@ When a player refreshes during a round, restore their submitted board, attempts,
 
 | # | Observable outcome | Check method | Owner | Status |
 | --- | --- | --- | --- | --- |
-| S1 | A valid same-origin browser session resumes the same seat. A missing or invalid session, the wrong origin, and legacy reconnect IDs cannot resume it. | HTTP and upgrade boundary tests plus WebKit cookie and refresh checks. | Main | Pending |
-| S2 | A quick host refresh keeps control. A second tab can take over once and the old socket cannot act, leave, or pause the room. | Socket tests for both close orders, host grace and takeover. WebKit same-profile second tab. | Main | Pending |
-| S3 | Explicit leave releases the seat. A prolonged disconnect hands off the host if peers remain. Empty rooms retain their 60-second recovery window. A fresh mid-round guest gets a fresh board. | Fake-timer room and socket tests with separate browser profiles. | Main | Pending |
+| S1 | A valid same-origin browser session resumes the same seat. A missing or invalid session, the wrong origin, and legacy reconnect IDs cannot resume it. | HTTP and upgrade boundary tests plus WebKit cookie and refresh checks. | Main | Verified |
+| S2 | A quick host refresh keeps control. A second tab can take over once and the old socket cannot act, leave, or pause the room. | Socket tests for both close orders, host grace and takeover. WebKit same-profile second tab. | Main | Verified |
+| S3 | Explicit leave releases the seat. A prolonged disconnect hands off the host if peers remain. Empty rooms retain their 60-second recovery window. A fresh mid-round guest gets a fresh board. | Fake-timer room and socket tests with separate browser profiles. | Main | Verified |
 
 ## 3. Verified findings
 

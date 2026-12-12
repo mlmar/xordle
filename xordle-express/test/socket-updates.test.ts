@@ -369,7 +369,20 @@ test('a host refresh preserves the seat during grace and a later departure trans
     t.mock.timers.tick(5000);
     assert.deepEqual(guest.drain(), []);
 
+    const { socket: takeover } = connect(hostCookie);
+    takeover.receive('RECONNECT');
+    assert.equal(readSnapshot(takeover, SocketAction.RECONNECT).room.isHost, true);
+    readSnapshot(guest);
+
+    // A displaced host cannot use stale host controls before its transport closes.
+    returning.receive('END');
+    returning.receive('SETTINGS_UPDATE', { settings: { [Setting.GAME_TIMER]: false } });
     returning.emit('close');
+    assert.equal(room.getData().status, RoundStatus.Active);
+    assert.equal(room.getSettings()[Setting.GAME_TIMER], true);
+    assert.deepEqual(guest.drain(), []);
+
+    takeover.emit('close');
     assert.equal(readSnapshot(guest).room.isHost, false);
     t.mock.timers.tick(5000);
     assert.equal(readSnapshot(guest).room.isHost, true);
