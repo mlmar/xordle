@@ -52,6 +52,8 @@ See the [implementation plan](docs/plans/stable-seats.md) and [PR #4](https://gi
 
 Have the server decide when the round ends and when clues expire. Let the client display the countdown from the server’s deadlines. Restore the clock on reconnect and preserve the pause when everyone leaves the room.
 
+See the [implementation plan](docs/plans/server-owned-deadlines.md).
+
 **Planned.** Requires [stable seats and secure rejoining](#stable-seats-and-secure-rejoining).
 
 ### Finished-round results
