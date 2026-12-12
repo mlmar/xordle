@@ -54,7 +54,7 @@ Have the server decide when the round ends and when clues expire. Let the client
 
 See the [implementation plan](docs/plans/server-owned-deadlines.md) and [PR #5](https://github.com/mlmar/xordle/pull/5).
 
-**Planned.** Requires [stable seats and secure rejoining](#stable-seats-and-secure-rejoining).
+**Done.** Requires [stable seats and secure rejoining](#stable-seats-and-secure-rejoining).
 
 ### Finished-round results
 
