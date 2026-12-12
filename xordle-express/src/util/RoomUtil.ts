@@ -6,12 +6,11 @@ const TIME_TO_REMOVE_ROOM = 60000;
 
 const clearRoomTimeout = (roomId: string): boolean => {
     const roomTimeout = ROOM_TIMEOUTS.get(roomId);
-    if (roomTimeout) {
-        clearTimeout(roomTimeout);
-        console.log('PROCESS: Clearing room timeout for', `[${roomId}]`);
-        return true;
-    }
-    return false;
+    if (!roomTimeout) return false;
+
+    clearTimeout(roomTimeout);
+    ROOM_TIMEOUTS.delete(roomId);
+    return true;
 };
 
 const randomID = (): string => {
@@ -23,28 +22,34 @@ const randomID = (): string => {
     return result;
 };
 
-export const create = (host: string, hostName?: string): string => {
-    const id = randomID();
-    ROOMS.set(id, new XordleRoom(id, host, hostName, clearRoomTimeout));
-    return id;
+export const create = (host: string, hostName?: string): XordleRoom => {
+    let id = randomID();
+    while (ROOMS.has(id)) id = randomID();
+
+    const room = new XordleRoom(id, host, hostName, clearRoomTimeout);
+    ROOMS.set(id, room);
+    return room;
 };
 
-export const remove = (room: string): void => {
-    ROOM_TIMEOUTS.set(
-        room,
-        setTimeout(() => {
-            if (!ROOMS.get(room)) return;
-            ROOMS.get(room)!.stopInterval();
-            ROOMS.delete(room);
-            ROOM_TIMEOUTS.delete(room);
-            console.log('PROCESS: Deleting room', `[${room}]`);
-        }, TIME_TO_REMOVE_ROOM),
-    );
+export const remove = (room: XordleRoom, onExpired: () => void): void => {
+    const id = room.getID();
+    if (ROOM_TIMEOUTS.has(id)) return;
+
+    const timeout = setTimeout(() => {
+        if (ROOM_TIMEOUTS.get(id) !== timeout) return;
+
+        ROOM_TIMEOUTS.delete(id);
+        if (ROOMS.get(id) !== room || room.users.size) return;
+
+        room.stopInterval();
+        ROOMS.delete(id);
+        onExpired();
+    }, TIME_TO_REMOVE_ROOM);
+
+    ROOM_TIMEOUTS.set(id, timeout);
 };
 
-export const get = (room: string): XordleRoom | undefined => {
-    return ROOMS.get(room);
-};
+export const get = (room: string): XordleRoom | undefined => ROOMS.get(room);
 
 export const print = (): void => {
     console.log(ROOMS);

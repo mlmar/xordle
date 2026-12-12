@@ -23,15 +23,10 @@ class XordleRoom extends Room {
     maxAttempts: number;
     settings: Settings;
 
-    // A participant keeps the same Player object even if their connection ID changes.
+    // Participants remain part of the round even if their sockets disconnect.
     private readonly roundPlayers = new Set<Player>();
 
-    constructor(
-        id: string,
-        host: string,
-        hostName?: string,
-        onClearTimeout: ((id: string) => boolean) | null = null,
-    ) {
+    constructor(id: string, host: string, hostName?: string, onClearTimeout: ((id: string) => boolean) | null = null) {
         super(id, host, hostName, onClearTimeout);
         this.prevWord = '';
         this.word = '';
@@ -65,8 +60,8 @@ class XordleRoom extends Room {
         this.word = word;
     }
 
-    addUser(user: string, name?: string): void {
-        super.addUser(user, name);
+    addUser(user: string, name?: string, onHostChange?: () => void): void {
+        super.addUser(user, name, onHostChange);
 
         if (this.status !== RoundStatus.Active) return;
 
@@ -80,23 +75,12 @@ class XordleRoom extends Room {
         this.finishIfNobodyCanGuess();
     }
 
-    removeUser(user: string): Set<string> {
-        const users = super.removeUser(user);
+    removeUser(user: string, options?: Parameters<Room['removeUser']>[1]): Set<string> {
+        const users = super.removeUser(user, options);
 
         // The departing player may have been the last connected player eligible to guess.
         this.finishIfNobodyCanGuess();
         return users;
-    }
-
-    refreshUser(previousID: string, currentID: string): boolean {
-        if (!super.refreshUser(previousID, currentID)) return false;
-
-        // A returning winner still appears once under their new connection ID.
-        this.winOrder = this.winOrder.map((item) => ({
-            ...item,
-            id: item.id === previousID ? currentID : item.id,
-        }));
-        return true;
     }
 
     // Only accepted guesses can update standings or finish the round.

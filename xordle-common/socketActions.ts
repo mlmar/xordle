@@ -1,5 +1,7 @@
 import type { PlayerData, Settings, WinEntry, XordleRoomData } from './types.ts';
 
+export const SEAT_MOVED_CLOSE_CODE = 4001;
+
 export const SocketAction = {
     CREATE: 'CREATE',
     END: 'END',
@@ -10,7 +12,7 @@ export const SocketAction = {
     RECONNECT: 'RECONNECT',
     ROOM_ENTRY_FAILED: 'ROOM_ENTRY_FAILED',
     ROOM_SNAPSHOT: 'ROOM_SNAPSHOT',
-    SET_ID: 'SET_ID',
+    SESSION_READY: 'SESSION_READY',
     SET_NAME: 'SET_NAME',
     SETTINGS_UPDATE: 'SETTINGS_UPDATE',
     START: 'START',
@@ -22,7 +24,7 @@ export interface ClientCommandPayloads {
     [SocketAction.ENTER_WORD]: { current: string[] };
     [SocketAction.JOIN]: { room: string };
     [SocketAction.LEAVE]: undefined;
-    [SocketAction.RECONNECT]: { previousID: string };
+    [SocketAction.RECONNECT]: undefined;
     [SocketAction.SET_NAME]: { name: string };
     [SocketAction.SETTINGS_UPDATE]: { settings: Partial<Settings> };
     [SocketAction.START]: undefined;
@@ -52,7 +54,7 @@ export type RoomEntryCommand = typeof SocketAction.CREATE | typeof SocketAction.
 
 export interface RoomEntryFailure {
     command: RoomEntryCommand;
-    reason: 'already-in-room' | 'room-unavailable' | 'reconnect-pending-close' | 'reconnect-unavailable';
+    reason: 'already-in-room' | 'room-unavailable' | 'reconnect-unavailable';
 }
 
 export interface RoomSnapshotEvent {
@@ -61,7 +63,7 @@ export interface RoomSnapshotEvent {
 }
 
 export interface ServerEventPayloads {
-    [SocketAction.SET_ID]: string;
+    [SocketAction.SESSION_READY]: { canResume: boolean };
     [SocketAction.ROOM_SNAPSHOT]: RoomSnapshotEvent;
     [SocketAction.ROOM_ENTRY_FAILED]: RoomEntryFailure;
     [SocketAction.GUESS_RESULT]: GuessResult;

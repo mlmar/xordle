@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
+import type { Request, Response } from 'express';
 import { test, type TestContext } from 'node:test';
 import {
     RoundStatus,
+    SEAT_MOVED_CLOSE_CODE,
     Setting,
     SocketAction,
     type RoomEntryCommand,
@@ -11,16 +13,22 @@ import {
     type ServerEvent,
 } from '@xordle/common';
 import ws from 'ws';
+import { browserSession } from '../src/socket/BrowserSession';
 import initSocketServer from '../src/socket/SocketServer';
 import { get as getRoom } from '../src/util/RoomUtil';
 
 // Exercise the real socket handlers without binding a network port.
 class TestSocket extends EventEmitter {
     readonly readyState = ws.OPEN;
+    closeCode?: number;
     private messages: ServerEvent[] = [];
 
     send(message: string): void {
         this.messages.push(JSON.parse(message));
+    }
+
+    close(code: number): void {
+        this.closeCode = code;
     }
 
     receive(action: string, payload?: unknown): void {
@@ -36,22 +44,74 @@ class TestSocket extends EventEmitter {
     }
 }
 
-function connectSockets(t: TestContext) {
-    const connections = new EventEmitter();
-    t.mock.method(ws, 'Server', function () {
-        return connections;
-    });
-    initSocketServer(createServer());
+const origin = 'https://xordle.example';
+const sessionOptions = { origins: new Set([origin]), secure: true };
 
-    return () => {
-        const socket = new TestSocket();
-        connections.emit('connection', socket);
+function bootstrap(cookie?: string, requestOrigin = origin) {
+    let status: number | undefined;
+    const headers = new Map<string, string>();
+    let issuedCookie: string | undefined;
+    let cookieOptions: unknown;
 
-        const [message] = socket.drain();
-        assert.equal(message.action, SocketAction.SET_ID);
-
-        return { socket, id: message.payload };
+    const request = { headers: { origin: requestOrigin, cookie } } as Request;
+    const response = {
+        set: (name: string, value: string) => headers.set(name, value),
+        cookie: (name: string, value: string, options: unknown) => {
+            issuedCookie = name + '=' + value;
+            cookieOptions = options;
+        },
+        sendStatus: (code: number) => {
+            status = code;
+        },
+        status: (code: number) => {
+            status = code;
+            return response;
+        },
+        end: () => {},
     };
+
+    browserSession(sessionOptions)(request, response as unknown as Response, () => {});
+    return { status, headers, issuedCookie, cookieOptions };
+}
+
+function connectSockets(t: TestContext) {
+    const server = createServer();
+    t.mock.method(ws, 'Server', function () {
+        return {
+            handleUpgrade(
+                _request: unknown,
+                transport: { socket: TestSocket },
+                _head: Buffer,
+                connect: (socket: TestSocket) => void,
+            ) {
+                connect(transport.socket);
+            },
+        };
+    });
+    initSocketServer(server, sessionOptions);
+
+    const upgrade = (cookie: string | undefined, requestOrigin = origin, url = '/socket') => {
+        const socket = new TestSocket();
+        let rejected: string | undefined;
+        const transport = {
+            socket,
+            end: (response: string) => {
+                rejected = response;
+            },
+        };
+        server.emit('upgrade', { headers: { origin: requestOrigin, cookie }, url }, transport, Buffer.alloc(0));
+        return { socket, rejected };
+    };
+
+    const connect = (cookie = bootstrap().issuedCookie) => {
+        const { socket, rejected } = upgrade(cookie);
+        assert.equal(rejected, undefined);
+        const [message] = socket.drain();
+        assert.equal(message.action, SocketAction.SESSION_READY);
+        return { socket, cookie, canResume: message.payload.canResume };
+    };
+
+    return { connect, upgrade };
 }
 
 // Assert that a room-state change sends exactly one complete frame per recipient.
@@ -78,29 +138,38 @@ function createRoom(t: TestContext, host: TestSocket) {
 }
 
 function joinRoom(t: TestContext) {
-    const connect = connectSockets(t);
-    const { socket: host, id: hostId } = connect();
-    const { socket: guest, id: guestId } = connect();
-    const { room } = createRoom(t, host);
+    const { connect } = connectSockets(t);
+    const { socket: host, cookie: hostCookie } = connect();
+    const { socket: guest, cookie: guestCookie } = connect();
+    const { room, snapshot: created } = createRoom(t, host);
 
     guest.receive('SET_NAME', { name: 'GUEST' });
     guest.receive('JOIN', { room: room.getID() });
     readSnapshot(host);
-    readSnapshot(guest, SocketAction.JOIN);
+    const joined = readSnapshot(guest, SocketAction.JOIN);
 
-    return { connect, host, guest, room, hostId, guestId };
+    return {
+        connect,
+        host,
+        guest,
+        room,
+        hostId: created.player.id,
+        guestId: joined.player.id,
+        hostCookie,
+        guestCookie,
+    };
 }
 
 test('create, join, settings, and lobby departure share complete recipient snapshots', (t) => {
-    const connect = connectSockets(t);
-    const { socket: host, id: hostId } = connect();
-    const { socket: guest, id: guestId } = connect();
+    const { connect } = connectSockets(t);
+    const { socket: host } = connect();
+    const { socket: guest } = connect();
     const { room, snapshot: created } = createRoom(t, host);
 
     assert.equal(created.room.isHost, true);
     assert.equal(created.room.playerCount, 1);
     assert.equal(created.room.status, RoundStatus.Lobby);
-    assert.equal(created.player.id, hostId);
+    const hostId = created.player.id;
     assert.deepEqual(created.settings, room.getSettings());
 
     guest.receive('JOIN', { room: created.room.id });
@@ -110,7 +179,7 @@ test('create, join, settings, and lobby departure share complete recipient snaps
     assert.equal(hostJoined.room.playerCount, 2);
     assert.equal(hostJoined.room.isHost, true);
     assert.equal(guestJoined.room.isHost, false);
-    assert.equal(guestJoined.player.id, guestId);
+    assert.notEqual(guestJoined.player.id, hostId);
     assert.equal(guestJoined.player.inProgress, false);
     assert.deepEqual(guestJoined.settings, created.settings);
     assert.ok(!JSON.stringify(guestJoined).includes(hostId));
@@ -210,8 +279,30 @@ test('guesses report acceptance or rejection and keep peer boards and IDs privat
     }
 });
 
-test('reconnect attaches an inactive player before sending the snapshot and consumes the prior ID', (t) => {
-    const { connect, host, guest, room, guestId } = joinRoom(t);
+test('browser sessions require the trusted origin and a valid signed cookie', (t) => {
+    const { upgrade } = connectSockets(t);
+    const { status, headers, issuedCookie, cookieOptions } = bootstrap();
+    assert.equal(status, 204);
+    assert.equal(headers.get('Cache-Control'), 'no-store');
+    assert.match(issuedCookie ?? '', /^__Host-xordle_session=/);
+    assert.deepEqual(cookieOptions, { httpOnly: true, sameSite: 'strict', secure: true, path: '/' });
+    assert.equal(bootstrap(issuedCookie).issuedCookie, undefined);
+    assert.equal(bootstrap(issuedCookie, 'https://untrusted.example').status, 403);
+
+    for (const result of [
+        upgrade(undefined),
+        upgrade(issuedCookie + 'x'),
+        upgrade(issuedCookie, 'https://untrusted.example'),
+        upgrade(issuedCookie, ''),
+        upgrade(issuedCookie, origin, '/wrong'),
+    ]) {
+        assert.match(result.rejected ?? '', /^HTTP\/1.1 403/);
+        assert.deepEqual(result.socket.drain(), []);
+    }
+});
+
+test('the new socket takes over the same seat before the old socket closes', (t) => {
+    const { connect, host, guest, room, guestCookie, guestId } = joinRoom(t);
 
     host.receive('START');
     room.setWord('ABACK');
@@ -223,39 +314,95 @@ test('reconnect attaches an inactive player before sending the snapshot and cons
     assert.equal(before.action, SocketAction.ROOM_SNAPSHOT);
     readSnapshot(host);
 
-    // A refresh may connect before the previous connection has finished closing.
-    const { socket: returning, id } = connect();
-    returning.receive('RECONNECT', { previousID: guestId });
-    assert.deepEqual(returning.drain(), [
-        {
-            action: 'ROOM_ENTRY_FAILED',
-            payload: { command: 'RECONNECT', reason: 'reconnect-pending-close' },
-        },
-    ]);
+    const { socket: returning, canResume } = connect(guestCookie);
+    assert.equal(canResume, true);
+    returning.receive('RECONNECT');
+
+    assert.equal(guest.closeCode, SEAT_MOVED_CLOSE_CODE);
+    assert.deepEqual(readSnapshot(returning, SocketAction.RECONNECT), before.payload.snapshot);
+    assert.equal(readSnapshot(host).room.playerCount, 2);
+
+    // Old queued commands and the close event belong to the displaced transport.
+    guest.receive('LEAVE');
+    guest.receive('ENTER_WORD', { current: 'ABACK'.split('') });
+    guest.emit('close');
     assert.deepEqual(host.drain(), []);
     assert.equal(room.getPlayerData(guestId)?.attempts, 1);
 
-    guest.emit('close');
-    assert.equal(readSnapshot(host).room.playerCount, 1);
+    const { socket: outsider } = connect();
+    outsider.receive('RECONNECT', { previousID: guestId });
+    assert.deepEqual(outsider.drain(), []);
 
-    returning.receive('RECONNECT', { previousID: guestId });
-
-    const restored = readSnapshot(returning, SocketAction.RECONNECT);
-    assert.deepEqual(restored, {
-        ...before.payload.snapshot,
-        player: { ...before.payload.snapshot.player, id },
-    });
-    assert.equal(readSnapshot(host).room.playerCount, 2);
-
-    const { socket: later } = connect();
-    later.receive('RECONNECT', { previousID: guestId });
-    assert.deepEqual(later.drain(), [
+    outsider.receive('RECONNECT');
+    assert.deepEqual(outsider.drain(), [
         {
             action: 'ROOM_ENTRY_FAILED',
             payload: { command: 'RECONNECT', reason: 'reconnect-unavailable' },
         },
     ]);
-    assert.deepEqual(host.drain(), []);
+});
+
+test('a host refresh preserves the seat during grace and a later departure transfers it', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { connect, host, guest, room, hostId, hostCookie } = joinRoom(t);
+
+    host.receive('START');
+    room.setWord('ABACK');
+    readSnapshot(host);
+    readSnapshot(guest);
+    host.receive('ENTER_WORD', { current: 'CRANE'.split('') });
+    host.drain();
+    readSnapshot(guest);
+
+    host.emit('close');
+    assert.equal(readSnapshot(guest).room.isHost, false);
+    const { socket: returning } = connect(hostCookie);
+    returning.receive('RECONNECT');
+
+    const restored = readSnapshot(returning, SocketAction.RECONNECT);
+    assert.equal(restored.room.isHost, true);
+    assert.equal(restored.player.id, hostId);
+    assert.equal(restored.player.attempts, 1);
+    assert.equal(restored.player.inProgress, true);
+    readSnapshot(guest);
+
+    t.mock.timers.tick(5000);
+    assert.deepEqual(guest.drain(), []);
+
+    returning.emit('close');
+    assert.equal(readSnapshot(guest).room.isHost, false);
+    t.mock.timers.tick(5000);
+    assert.equal(readSnapshot(guest).room.isHost, true);
+
+    const { socket: formerHost } = connect(hostCookie);
+    formerHost.receive('RECONNECT');
+    assert.equal(readSnapshot(formerHost, SocketAction.RECONNECT).room.isHost, false);
+    readSnapshot(guest);
+
+    formerHost.receive('LEAVE');
+    const { canResume } = connect(hostCookie);
+    assert.equal(canResume, false);
+});
+
+test('rejoining clears the old empty-room timeout and expiry releases the seat', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { connect } = connectSockets(t);
+    const { socket, cookie } = connect();
+    const { room } = createRoom(t, socket);
+
+    socket.emit('close');
+    t.mock.timers.tick(1000);
+    const { socket: returning } = connect(cookie);
+    returning.receive('RECONNECT');
+    assert.equal(readSnapshot(returning, SocketAction.RECONNECT).room.isHost, true);
+
+    returning.emit('close');
+    t.mock.timers.tick(59000);
+    assert.equal(getRoom(room.getID()), room);
+    t.mock.timers.tick(1000);
+
+    assert.equal(getRoom(room.getID()), undefined);
+    assert.equal(connect(cookie).canResume, false);
 });
 
 test('invalid commands cannot change state and a valid command still works', (t) => {
@@ -289,7 +436,7 @@ test('invalid commands cannot change state and a valid command still works', (t)
 });
 
 test('room entry failure returns a typed reply without attaching the socket', (t) => {
-    const connect = connectSockets(t);
+    const { connect } = connectSockets(t);
     const { socket } = connect();
 
     socket.receive('JOIN', { room: '12345' });

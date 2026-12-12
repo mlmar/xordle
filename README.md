@@ -18,11 +18,14 @@ See the [roadmap](ROADMAP.md) for planned changes, their order, and links to imp
 - Backend built with **NodeJS** (Express)
 - Client and server state communication with **WebSocket**
 
-## Environment Properties
+## Local development
 
-```properties
-VITE_SERVER_URL=<YOUR_HTTPS_SERVER_URL>
-VITE_SOCKET_URL=<YOUR_WSS_SOCKET_URL>
-CORS_ORIGIN=<YOUR_CORS_ORIGIN>
-DEV=true
-```
+Run `DEV=true npm run dev:server` and `npm run dev:client`, then open
+`http://localhost:3000`. Vite forwards the session endpoint and WebSocket from
+the same origin. Set `XORDLE_DEV_SERVER` when the local backend does not use port 3300.
+
+Production serves the app and WebSocket on the same HTTPS origin.
+`CORS_ORIGIN` overrides the trusted browser origin, which defaults to
+`https://www.xordle.app`. Leave `DEV` unset in production. Roll out the client
+and server together and refresh older tabs. Rooms and seats live in the
+server process that created them, so rejoining requires reaching that process.
