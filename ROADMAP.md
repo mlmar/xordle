@@ -60,7 +60,9 @@ See the [implementation plan](docs/plans/server-owned-deadlines.md) and [PR #5](
 
 Keep a compact in-memory record of each player’s outcome, attempts, solve time, and final board. Series scoring and post-round comparisons can both use that record after the next round starts.
 
-**Planned.** Requires [stable seats and secure rejoining](#stable-seats-and-secure-rejoining).
+See the [implementation plan](docs/plans/finished-round-results.md).
+
+**Planned.** Requires [stable seats and secure rejoining](#stable-seats-and-secure-rejoining) and [server-owned deadlines](#server-owned-deadlines).
 
 ## Gameplay
 
