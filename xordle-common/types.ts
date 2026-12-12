@@ -4,6 +4,10 @@ export interface LetterData {
     status: number;
 }
 
+// Deadlines use the server clock sampled in the enclosing snapshot.
+export type TimerState = { deadlineMs: number } | { remainingMs: number };
+export const CLUE_DURATION_MS = 31_000;
+
 // Player state sent from server to client
 export interface PlayerData {
     id: string;
@@ -11,7 +15,7 @@ export interface PlayerData {
     keys: Record<string, number>;
     history: LetterData[][];
     inProgress: boolean;
-    timeRemaining: number;
+    clueTimer: TimerState | null;
     attempts: number;
 }
 
@@ -43,7 +47,7 @@ export interface RoomData {
 export interface XordleRoomData extends RoomData {
     word: string | null;
     winOrder: WinEntry[];
-    timeRemaining: number;
+    gameTimer: TimerState | null;
 }
 
 export const Setting = {

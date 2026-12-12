@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
+import { performance } from 'node:perf_hooks';
 import type { Request, Response } from 'express';
 import { test, type TestContext } from 'node:test';
 import {
@@ -132,7 +133,7 @@ function createRoom(t: TestContext, host: TestSocket) {
     const snapshot = readSnapshot(host, SocketAction.CREATE);
     const room = getRoom(snapshot.room.id);
     assert.ok(room);
-    t.after(() => room.stopInterval());
+    t.after(() => room.stopDeadlineTimer());
 
     return { room, snapshot };
 }
@@ -185,7 +186,8 @@ test('create, join, settings, and lobby departure share complete recipient snaps
     assert.ok(!JSON.stringify(guestJoined).includes(hostId));
 
     guest.receive('JOIN', { room: created.room.id });
-    assert.deepEqual(readSnapshot(guest, SocketAction.JOIN), guestJoined);
+    const rejoined = readSnapshot(guest, SocketAction.JOIN);
+    assert.deepEqual(rejoined, { ...guestJoined, serverTimeMs: rejoined.serverTimeMs });
     assert.deepEqual(host.drain(), []);
 
     host.receive('SETTINGS_UPDATE', { settings: { [Setting.GAME_TIMER]: false } });
@@ -319,7 +321,8 @@ test('the new socket takes over the same seat before the old socket closes', (t)
     returning.receive('RECONNECT');
 
     assert.equal(guest.closeCode, SEAT_MOVED_CLOSE_CODE);
-    assert.deepEqual(readSnapshot(returning, SocketAction.RECONNECT), before.payload.snapshot);
+    const restored = readSnapshot(returning, SocketAction.RECONNECT);
+    assert.deepEqual(restored, { ...before.payload.snapshot, serverTimeMs: restored.serverTimeMs });
     assert.equal(readSnapshot(host).room.playerCount, 2);
 
     // Old queued commands and the close event belong to the displaced transport.
@@ -467,8 +470,10 @@ test('room entry failure returns a typed reply without attaching the socket', (t
     assert.equal(snapshot.room.playerCount, 1);
 });
 
-test('timer ticks deliver current snapshots and standings wait for the reveal', (t) => {
-    t.mock.timers.enable({ apis: ['setInterval'] });
+test('timer state needs no per-second snapshots and standings wait for the reveal', (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { host, guest, room, hostId } = joinRoom(t);
     host.receive('SETTINGS_UPDATE', { settings: { [Setting.STOP_AT_FIRST_WINNER]: false } });
     readSnapshot(host);
@@ -479,9 +484,13 @@ test('timer ticks deliver current snapshots and standings wait for the reveal', 
     const started = readSnapshot(host);
     readSnapshot(guest);
 
+    assert.deepEqual(started.room.gameTimer, { deadlineMs: 120_000 });
+    assert.equal(started.serverTimeMs, 0);
+
+    now = 1000;
     t.mock.timers.tick(1000);
-    assert.equal(readSnapshot(host).room.timeRemaining, started.room.timeRemaining - 1);
-    assert.equal(readSnapshot(guest).room.timeRemaining, started.room.timeRemaining - 1);
+    assert.deepEqual(host.drain(), []);
+    assert.deepEqual(guest.drain(), []);
 
     guest.receive('ENTER_WORD', { current: 'ABACK'.split('') });
 
@@ -517,4 +526,56 @@ test('timer ticks deliver current snapshots and standings wait for the reveal', 
     assert.equal(reset.room.status, RoundStatus.Lobby);
     assert.equal(reset.room.word, null);
     assert.deepEqual(reset.room.winOrder, []);
+});
+
+test('a late command reveals the expired round without waiting for its timer callback', (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { host, guest, room } = joinRoom(t);
+    host.receive('START');
+    room.setWord('ABACK');
+    readSnapshot(host);
+    readSnapshot(guest);
+
+    now = 120_000;
+    guest.receive('ENTER_WORD', { current: 'ABACK'.split('') });
+
+    assert.equal(readSnapshot(host).room.word, 'ABACK');
+    const [finished, result] = guest.drain();
+    assert.equal(finished.action, SocketAction.ROOM_SNAPSHOT);
+    assert.equal(finished.payload.snapshot.room.status, RoundStatus.Finished);
+    assert.deepEqual(result, {
+        action: SocketAction.GUESS_RESULT,
+        payload: { kind: 'rejected', reason: 'ineligible' },
+    });
+    t.mock.timers.tick(now);
+    assert.deepEqual(host.drain(), []);
+    assert.deepEqual(guest.drain(), []);
+});
+
+test('the scheduled expiry publishes one reveal without a player command', (t) => {
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { host, guest, room } = joinRoom(t);
+    host.receive('START');
+    room.setWord('ABACK');
+    readSnapshot(host);
+    readSnapshot(guest);
+
+    now = 119_999;
+    t.mock.timers.tick(now);
+    assert.deepEqual(host.drain(), []);
+    assert.deepEqual(guest.drain(), []);
+
+    now++;
+    t.mock.timers.tick(1);
+    assert.deepEqual(readSnapshot(host).room.gameTimer, { remainingMs: 0 });
+    assert.equal(readSnapshot(guest).room.word, 'ABACK');
+
+    now += 120_000;
+    t.mock.timers.tick(120_000);
+    assert.deepEqual(host.drain(), []);
+    assert.deepEqual(guest.drain(), []);
 });

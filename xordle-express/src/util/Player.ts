@@ -1,7 +1,6 @@
 import * as WordUtil from './WordUtil';
-import type { GuessResult, LetterData, PlayerData } from '@xordle/common';
-
-const TIME_LIMIT = 31;
+import { CLUE_DURATION_MS, type GuessResult, type LetterData, type PlayerData } from '@xordle/common';
+import Countdown from './Countdown';
 
 class Player {
     readonly id: string;
@@ -10,8 +9,7 @@ class Player {
     history: LetterData[][];
     historySet: Set<string>;
     inProgress: boolean;
-    countdown: number;
-    timeRemaining: number;
+    readonly clueClock = new Countdown(CLUE_DURATION_MS);
     attempts: number;
 
     constructor(id: string, name: string) {
@@ -21,8 +19,6 @@ class Player {
         this.history = [];
         this.historySet = new Set();
         this.inProgress = false;
-        this.countdown = 0;
-        this.timeRemaining = 0;
         this.attempts = 0;
     }
 
@@ -37,7 +33,7 @@ class Player {
             keys: this.keys,
             history: this.history,
             inProgress: this.inProgress,
-            timeRemaining: this.timeRemaining,
+            clueTimer: this.clueClock.snapshot(),
             attempts: this.attempts,
         };
     }
@@ -117,7 +113,6 @@ class Player {
         this.historySet.add(currentWordString);
 
         this.inProgress = currentWordString !== correctWord;
-        this.resetCountdown();
 
         return { kind: 'accepted', correct: !this.inProgress };
     }
@@ -147,43 +142,12 @@ class Player {
         return this.attempts;
     }
 
-    calculateProgress(): number {
-        this.timeRemaining = this.countdown / TIME_LIMIT;
-        return this.timeRemaining;
-    }
-
-    resetCountdown(): void {
-        this.countdown = TIME_LIMIT;
-        this.calculateProgress();
-    }
-
-    setCountdown(numArg: number | ((n: number) => number)): void {
-        if (!this.inProgress) {
-            return;
-        }
-
-        if (typeof numArg === 'function') {
-            const res = numArg(this.countdown);
-            this.countdown = res > 0 ? res : 0;
-        } else {
-            this.countdown = numArg;
-        }
-
-        if (this.countdown === 0) {
-            this.resetCountdown();
-            this.removeOldest();
-        }
-
-        this.calculateProgress();
-    }
-
     reset(): void {
         this.keys = {};
         this.history = [];
         this.historySet = new Set();
         this.inProgress = false;
-        this.timeRemaining = 0;
-        this.countdown = 0;
+        this.clueClock.reset();
         this.attempts = 0;
     }
 
@@ -191,16 +155,14 @@ class Player {
         if (this.inProgress) return;
         this.reset();
         this.inProgress = true;
-        this.timeRemaining = TIME_LIMIT;
-        this.countdown = this.timeRemaining;
     }
 
-    static getDefaultData(): Pick<PlayerData, 'keys' | 'history' | 'inProgress' | 'timeRemaining'> {
+    static getDefaultData(): Pick<PlayerData, 'keys' | 'history' | 'inProgress' | 'clueTimer'> {
         return {
             keys: {},
             history: [],
             inProgress: true,
-            timeRemaining: 1,
+            clueTimer: null,
         };
     }
 }

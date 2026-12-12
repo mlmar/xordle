@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import ws from 'ws';
 import type { Server } from 'http';
 import {
@@ -109,10 +110,11 @@ const sendToSocket = (socket: AppSocket | undefined, event: ServerEvent): void =
 
 // Project each player's board and keep standings private until the round finishes.
 const sendPlayerSnapshots = (room: XordleRoom, { ids = room.getActiveUsers(), entry }: SnapshotOptions = {}): void => {
-    const { id: roomId, host, playerCount, status, message, word, winOrder, timeRemaining } = room.getData();
+    const { id: roomId, host, playerCount, status, message, word, winOrder, gameTimer } = room.getData();
     // Standings identify players by their display names. Seat ownership stays server-side.
     const standings = status === RoundStatus.Finished ? winOrder.map(({ name, attempts }) => ({ name, attempts })) : [];
     const settings = room.getSettings();
+    const serverTimeMs = performance.now();
 
     for (const id of ids) {
         const player = room.getPlayerData(id);
@@ -122,6 +124,7 @@ const sendPlayerSnapshots = (room: XordleRoom, { ids = room.getActiveUsers(), en
             action: SocketAction.ROOM_SNAPSHOT,
             payload: {
                 snapshot: {
+                    serverTimeMs,
                     room: {
                         id: roomId,
                         isHost: id === host,
@@ -130,9 +133,9 @@ const sendPlayerSnapshots = (room: XordleRoom, { ids = room.getActiveUsers(), en
                         message,
                         word,
                         winOrder: standings,
-                        timeRemaining,
+                        gameTimer,
                     },
-                    player,
+                    player: { ...player, clueTimer: settings[Setting.GUESS_TIMER] ? player.clueTimer : null },
                     settings,
                 },
                 entry: entry?.id === id ? entry.command : undefined,
@@ -194,7 +197,6 @@ const exitSeat = (socket: AppSocket, { id, room }: Seat, resumable: boolean): vo
         return;
     }
 
-    room.pauseInterval();
     roomUtil.remove(room, () => {
         for (const [sessionId, seat] of sessionSeats) {
             if (seat.room === room) sessionSeats.delete(sessionId);
@@ -220,7 +222,7 @@ const handleCommand = (socket: AppSocket, command: ClientCommand): void => {
             }
 
             const id = randomUUID();
-            const room = roomUtil.create(id, socket.name);
+            const room = roomUtil.create(id, socket.name, sendPlayerSnapshots);
             const newSeat = { id, room };
             sessionSeats.set(socket.sessionId, newSeat);
             enterSeat(socket, newSeat, command.action);
@@ -241,12 +243,7 @@ const handleCommand = (socket: AppSocket, command: ClientCommand): void => {
             return;
         case SocketAction.START:
             if (activeSeat && activeSeat.room.host === activeSeat.id && activeSeat.room.start()) {
-                const { room } = activeSeat;
-                room.startInterval(() => {
-                    room.decrementCountdown();
-                    sendPlayerSnapshots(room);
-                }, 1000);
-                sendPlayerSnapshots(room);
+                sendPlayerSnapshots(activeSeat.room);
             }
             return;
         case SocketAction.END:
